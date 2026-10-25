@@ -29,6 +29,8 @@ status() {
 }
 
 "$ADB" connect "$TV" >/dev/null
+# Fire OS accepts one ADB client at a time; release the device for the watchdog when done.
+trap '"$ADB" disconnect "$TV" >/dev/null 2>&1' EXIT
 case "${2:-}" in
   deploy)
     a push "$HERE/homeredirect.dex" "$DIR/homeredirect.dex" >/dev/null

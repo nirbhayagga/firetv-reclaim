@@ -31,6 +31,8 @@ wait_for_device() {
 
 step "Connecting to $TV (accept 'Allow USB debugging' on the TV and tick 'Always allow')"
 "$ADB" connect "$TV" >/dev/null 2>&1 || true
+# Fire OS accepts one ADB client at a time; release the device for the watchdog when done.
+trap '"$ADB" disconnect "$TV" >/dev/null 2>&1' EXIT
 wait_for_device
 MODEL=$(a shell getprop ro.product.model | tr -d '\r')
 OS=$(a shell getprop ro.build.version.name | tr -d '\r')

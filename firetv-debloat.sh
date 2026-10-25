@@ -12,6 +12,7 @@ TV="${2:?usage: $0 apply|restore <tv-ip>[:port]}"
 LOG="$ROOT/logs/${TV%%:*}.log"
 mkdir -p "$ROOT/logs"
 sh() { "$ADB" -s "$TV" shell "$@"; }
+"$ADB" connect "$TV" >/dev/null 2>&1 || true
 
 # Telemetry, usage reporting, surveys
 TELEMETRY=(

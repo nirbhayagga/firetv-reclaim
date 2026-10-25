@@ -1,0 +1,6 @@
+tools/
+apks/
+backup/
+logs/
+homeredirect/build/
+watchdog/adb/

@@ -1,0 +1,6 @@
+*
+!homeredirect/build.sh
+!homeredirect/rules.conf
+!homeredirect/src/
+!homeredirect/stubs/
+!watchdog/watchdog.sh

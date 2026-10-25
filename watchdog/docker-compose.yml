@@ -1,11 +1,13 @@
 services:
   firetv-watchdog:
-    build: .
+    image: ghcr.io/nirbhayagga/firetv-reclaim:latest
+    # To build from a clone of the repo instead, replace "image:" with:
+    # build: { context: .., dockerfile: watchdog/Dockerfile }
     container_name: firetv-watchdog
     restart: unless-stopped
     environment:
-      DEVICES: "192.168.1.50 192.168.1.51"   # space-separated Fire TV IPs
+      DEVICES: "192.168.1.50 192.168.1.51"   # space-separated Fire TV IPs (ip or ip:port)
       INTERVAL: "60"
     volumes:
-      - ./adb:/root/.android        # ADB key: allow it once on each device when it first connects
-      - ../homeredirect:/app:ro     # homeredirect.dex + rules.conf (or rules-<ip>.conf)
+      - ./adb:/root/.android   # ADB key: allow it once on each device when it first connects
+      - ./rules:/rules:ro      # optional rules.conf / rules-<ip>.conf; the image ships the defaults

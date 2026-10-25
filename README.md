@@ -33,7 +33,7 @@ Notes on other devices:
 
 - Linux with `curl`, `unzip` and `python3`. `adb` is downloaded into `tools/` automatically.
 - On the device, turn on Settings > My Fire TV > Developer options > ADB debugging. The device and the computer must be on the same network.
-- To rebuild the helper you also need a JDK. A prebuilt `homeredirect/homeredirect.dex` is included.
+- To rebuild the helper you also need a JDK (`homeredirect/build.sh`). A prebuilt `homeredirect/homeredirect.dex` is included for `setup.sh`, and the Docker image builds its own copy from source.
 
 ## Set up a device
 
@@ -55,15 +55,24 @@ Afterwards, on the device:
 
 ## Keep the redirect running (homelab)
 
-The helper survives the device being switched off and on, but not a reboot or power cut. The watchdog container reconnects to each device every minute. It restarts the helper when needed and pushes rule changes.
+The helper survives the device being switched off and on, but not a reboot or power cut. One watchdog container looks after any number of devices. Every minute it checks each device in `DEVICES`, and for each one it:
+
+- restarts the helper if it isn't running
+- pushes changed rules, which the helper picks up live
+- pushes a new helper build, then restarts it
+
+The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source, so no repo clone or JDK is needed on the homelab. Copy `watchdog/docker-compose.yml` there, set `DEVICES`, then:
 
 ```sh
-cd watchdog
-# set DEVICES in docker-compose.yml, then:
-docker compose up -d --build
+docker compose up -d
+docker compose logs -f   # "started helper" / "pushed ..." per device
 ```
 
-The first time it connects, each device asks to allow the container's ADB key; tick "Always allow". The `watchdog/adb/` folder holds that key, so keep it.
+- **First connection:** each device asks to allow the container's ADB key; tick "Always allow". The `adb/` folder holds that key, so keep it.
+- **Rules:** put custom rules in `rules/` (`rules.conf`, or `rules-<ip>.conf` for one device). Without them, the defaults baked into the image are used.
+- **Building from source:** with a clone of the repo, switch the compose file to its `build:` line, or run `docker build -f watchdog/Dockerfile .` from the repo root.
+- **One ADB client at a time:** Fire OS accepts only one ADB client per device. The watchdog disconnects after each check, and `setup.sh` and `homeredirect.sh` disconnect when they finish. If a desktop session is connected, the watchdog skips that device for a cycle.
+- **Unsupported devices:** if the helper refuses to run on a device, e.g. an unported Fire OS version, the watchdog logs why and retries hourly instead of every minute.
 
 ## Remote buttons and rules
 
@@ -136,5 +145,6 @@ homeredirect/homeredirect.sh <ip> stop    # also stop the watchdog if it runs
 | `firetv-debloat.sh` | package lists and settings (`apply` / `restore`) |
 | `fetch_apks.py` | app list and download with checksum check |
 | `homeredirect/` | helper source, build script, rules, control script |
-| `watchdog/` | homelab container |
+| `watchdog/` | homelab container (Dockerfile, compose file, loop script) |
+| `.github/` | image build workflow and Dependabot config |
 | `logs/<ip>.log` | per-device record of what was changed (git-ignored) |

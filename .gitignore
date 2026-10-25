@@ -4,3 +4,4 @@ backup/
 logs/
 homeredirect/build/
 watchdog/adb/
+watchdog/rules/

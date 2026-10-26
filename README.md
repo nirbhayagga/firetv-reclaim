@@ -90,7 +90,7 @@ The `guest` preset installs everything from GitHub, so the device works signed o
 
 Amazon has no download API and Appstore APKs can't be redistributed, so for apps in `APPSTORE` setup opens the app's Appstore page and waits for you to press Get. That needs an Amazon account on the device.
 
-To add an app, add a line to `apps.conf` with its name, package and source. A few apps have notes there, e.g. LocalSend has open issues with remote use on Fire TV.
+To add an app, add a line to `apps.conf` with its name, package and source, and optionally the permissions to grant it after installing (e.g. `READ_EXTERNAL_STORAGE`). A few apps have notes there, e.g. LocalSend has open issues with remote use on Fire TV.
 
 ## Set up a device
 

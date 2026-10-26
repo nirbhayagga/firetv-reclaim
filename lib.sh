@@ -30,7 +30,7 @@ if [[ -n "${PRESET:-}" ]]; then
 fi
 
 # apps.conf lookups: the package (or package/activity) and the source of an app name.
-app_field() { awk -v n="$1" -v f="$2" '$1 == n { print $f; exit }' "$ROOT/apps.conf"; }
+app_field() { awk -v n="$1" -v f="$2" '{ sub(/#.*/, "") } $1 == n { print $f; exit }' "$ROOT/apps.conf"; }
 app_target() { local t; t=$(app_field "$1" 2); echo "${t:-$1}"; } # unknown names pass through
 app_package() { local t; t=$(app_target "$1"); echo "${t%%/*}"; }
 
@@ -65,6 +65,13 @@ install_apps() { # <name>...
   for apk in "${apks[@]}"; do
     # An app installed from the Appstore has a different signature, so it can't be replaced; keep going.
     printf '%s: %s\n' "$(basename "$apk")" "$(a install -r "$apk" 2>&1 | tail -1)"
+  done
+  local name perm
+  for name in "$@"; do  # apps.conf's optional fourth column
+    for perm in $(app_field "$name" 4 | tr , ' '); do
+      run pm grant "$(app_package "$name")" "android.permission.$perm" >/dev/null 2>&1 ||
+        echo "$name: couldn't grant $perm"
+    done
   done
 }
 

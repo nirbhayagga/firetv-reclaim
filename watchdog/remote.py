@@ -200,8 +200,8 @@ CLEAR = "KEYCODE_MOVE_END" + " KEYCODE_DEL" * 80
 PRETTY = {"aerialviews": "Aerial Views", "disneyplus": "Disney+", "tvbro": "TV Bro", "youtube": "YouTube",
           "smarttube": "SmartTube", "primevideo": "Prime Video", "appletv": "Apple TV", "vlc": "VLC",
           "justplayer": "Just Player", "smarttwitch": "SmartTwitchTV", "materialfiles": "Material Files",
-          "immichframe": "ImmichFrame", "ltvlauncher": "LTV Launcher", "localsend": "LocalSend",
-          "keymapper": "Key Mapper", "airplay": "AirPlay receiver"}
+          "immichframe": "ImmichFrame", "ltvlauncher": "LTV Launcher", "reclaim": "Reclaim Launcher",
+          "localsend": "LocalSend", "keymapper": "Key Mapper", "airplay": "AirPlay receiver"}
 
 
 def run_adb(args, timeout):

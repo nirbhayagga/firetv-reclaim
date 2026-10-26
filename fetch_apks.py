@@ -22,7 +22,7 @@ def catalog():
     apps = {}
     for line in CATALOG.read_text().splitlines():
         parts = line.split("#", 1)[0].split()
-        if len(parts) == 3:
+        if len(parts) >= 3:  # name, package, source, and optionally permissions to grant
             apps[parts[0]] = parts[2]
     return apps
 

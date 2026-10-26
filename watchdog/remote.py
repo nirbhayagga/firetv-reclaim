@@ -3,9 +3,12 @@
 Once the page is paired with a device it uses Amazon's own remote API (the one the Fire TV app uses):
 any text including emoji, app names and icons, and no ADB connection. Before pairing, and for what the
 API can't do, it uses ADB through the container's ADB server, which it shares with the watchdog.
-Started by watchdog.sh when REMOTE_PORT is set.
+Started by watchdog.sh when REMOTE_PORT is set. Its Settings section (and Home Assistant, through the
+same requests) edits each device's firetv-<ip>.conf, which the watchdog then applies.
 """
 import base64
+import contextlib
+import fcntl
 import hmac
 import http.client
 import json
@@ -26,6 +29,9 @@ TOKENS = os.path.join(os.environ.get("DATA", ROOT), "remote")  # pairing tokens,
 PORT = int(os.environ.get("REMOTE_PORT", "8080"))
 DEVICES = [d if ":" in d else d + ":5555" for d in os.environ.get("DEVICES", "").split()]
 PASSWORD = os.environ.get("REMOTE_PASSWORD", "")  # asked by the browser once, with any user name
+CONFIG_DIR = os.environ.get("CONFIG_DIR", ROOT)  # firetv-<ip>.conf, which Settings writes
+STATE = os.environ.get("STATE", "/tmp/firetv-watchdog")  # shared with watchdog.sh
+FAST = int(os.environ.get("FAST", "10"))
 MAX_TEXT = 1000
 ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
 
@@ -206,8 +212,30 @@ def adb(device, *args, timeout=30):
     return run_adb(["-s", device, *args], timeout)
 
 
+@contextlib.contextmanager
+def device_lock(device):
+    """watchdog.sh's lock for the device: it disconnects ADB after its checks, never during ours."""
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, device.split(":")[0] + ".lock"), "a") as f:
+        deadline = time.time() + 20
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() > deadline:  # e.g. a long media copy; go ahead rather than fail
+                    break
+                time.sleep(0.2)
+        yield
+
+
 def shell(device, command):
     """Runs a device shell command, connecting first."""
+    with device_lock(device):
+        return _shell(device, command)
+
+
+def _shell(device, command):
     if adb(device, "get-state", timeout=5).stdout.strip() != "device":
         out = run_adb(["connect", device], 10).stdout
         state = adb(device, "get-state", timeout=5)

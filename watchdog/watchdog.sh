@@ -7,14 +7,19 @@
 # - with REMOTE_PORT set, serves a phone keyboard page for typing into the TVs
 # Settings and rules come from $CONFIG_DIR (firetv.conf, firetv-<ip>.conf, rules.conf, rules-<ip>.conf)
 # on top of the image defaults, the same way setup.sh reads them.
+#
+# Every FAST seconds it checks whether each device is up, has rebooted and runs the helper, so the
+# helper is back within seconds of a reboot. The rest (setup, media, rules, dex) runs every INTERVAL
+# seconds, right after a reboot, and when the phone page saves settings.
 set -u -o pipefail
 APP="${APP:-/app}"
 export CONFIG_DIR="${CONFIG_DIR:-/config}" MEDIA="${MEDIA:-/media}" DATA="${DATA:-/data}" ADB="${ADB:-adb}"
+export STATE="${STATE:-/tmp/firetv-watchdog}"
+FAST="${FAST:-10}"
 INTERVAL="${INTERVAL:-60}"
 SETUP="${SETUP:-1}"
 RETRY_REFUSED="${RETRY_REFUSED:-3600}"
 DIR=/data/local/tmp
-STATE=/tmp/firetv-watchdog
 mkdir -p "$STATE"
 
 log() { echo "$(date '+%F %T') $*"; }
@@ -23,19 +28,52 @@ remote_md5() { adb -s "$1" shell md5sum "$2" 2>/dev/null | cut -d' ' -f1; }
 running() { adb -s "$1" shell pidof homeredirect >/dev/null 2>&1; }
 # True if <state file> was written less than RETRY_REFUSED seconds ago.
 recent() { [ -f "$1" ] && [ $(( $(date +%s) - $(cat "$1") )) -lt "$RETRY_REFUSED" ]; }
+# A device in deep sleep is off the network; find out in 2 seconds instead of waiting on adb.
+reachable() { timeout 2 bash -c ": < /dev/tcp/$1/$2" 2>/dev/null; }
+# For the phone page and Home Assistant: reachable (1/0), helper running (1/0/-), boot time, check time.
+status() { echo "$2 $3 $4 $(date +%s)" > "$STATE/$1.status"; }
+field() { echo "$probe" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
+# A full check is due when the helper should run but doesn't, settings were saved, or every INTERVAL.
+# No rules (e.g. the minimal preset) means no helper is wanted.
+due() {
+  { [ -z "$pid" ] && [ -s "$STATE/$ip.rules" ] && ! recent "$STATE/$ip.refused"; } ||
+    [ -f "$STATE/$ip.apply" ] ||
+    [ $(( $(date +%s) - $(cat "$STATE/$ip.full" 2>/dev/null || echo 0) )) -ge "$INTERVAL" ]
+}
 
+# The quick check. Leaves the device connected; the caller disconnects.
 check() { # <ip> <ip:port>
   ip="$1"; dev="$2"
+  if ! reachable "$ip" "${dev##*:}"; then status "$ip" 0 - -; return; fi
   timeout 5 adb connect "$dev" >/dev/null 2>&1
   state=$(adb -s "$dev" get-state 2>&1)
   case "$state" in
     device) rm -f "$STATE/$ip.unauthorized" ;;
     *unauthorized*)
       [ -f "$STATE/$ip.unauthorized" ] || log "$ip: waiting for 'Allow USB debugging' on the screen (tick 'Always allow')"
-      touch "$STATE/$ip.unauthorized"; return ;;
-    *) return ;;
+      touch "$STATE/$ip.unauthorized"; status "$ip" 1 - -; return ;;
+    *) status "$ip" 1 - -; return ;;  # e.g. a desktop holds the device's one ADB slot
   esac
 
+  # One round trip: the boot id changes on every boot.
+  probe=$(adb -s "$dev" shell 'echo boot=$(cat /proc/sys/kernel/random/boot_id) done=$(getprop sys.boot_completed) up=$(cut -d. -f1 /proc/uptime) pid=$(pidof homeredirect)' 2>/dev/null | tr -d '\r')
+  boot=$(field boot); up=$(field up); pid=$(field pid)
+  [ -n "$boot" ] && [ -n "$up" ] || return
+  booted=$(( $(date +%s) - up ))
+  status "$ip" 1 "$([ -n "$pid" ] && echo 1 || echo 0)" "$booted"
+  if [ "$boot" != "$(cat "$STATE/$ip.boot" 2>/dev/null)" ]; then
+    [ -f "$STATE/$ip.boot" ] && log "$ip: rebooted ${up}s ago"
+    echo "$boot" > "$STATE/$ip.boot"
+    rm -f "$STATE/$ip.full"
+  fi
+  [ "$(field done)" = 1 ] || return  # still booting
+  due || return
+  rm -f "$STATE/$ip.apply"
+  date +%s > "$STATE/$ip.full"
+  full
+}
+
+full() { # uses check's ip, dev and booted
   if [ "$SETUP" = 1 ] && [ "$(adb -s "$dev" shell "[ -f $DIR/firetv-reclaim.setup ] && echo yes" | tr -d '\r')" != yes ]; then
     recent "$STATE/$ip.setupfail" && return
     log "$ip: not set up yet, running setup.sh"
@@ -79,7 +117,8 @@ check() { # <ip> <ip:port>
   sleep 3
   if running "$dev"; then
     rm -f "$STATE/$ip.refused"
-    log "$ip: started helper"
+    status "$ip" 1 1 "$booted"
+    log "$ip: started helper, $(( $(date +%s) - booted ))s after boot"
   else
     date +%s > "$STATE/$ip.refused"
     log "$ip: helper exited, retrying in ${RETRY_REFUSED}s: $(adb -s "$dev" shell tail -1 $DIR/homeredirect.log 2>/dev/null)"
@@ -99,10 +138,14 @@ fi
 while true; do
   for d in $DEVICES; do
     case "$d" in *:*) ip="${d%%:*}"; dev="$d" ;; *) ip="$d"; dev="$d:5555" ;; esac
-    check "$ip" "$dev"
-    # Fire OS accepts one ADB client at a time; let go so a desktop can connect between checks.
-    adb disconnect "$dev" >/dev/null 2>&1
+    # The phone page takes the same lock, so a disconnect here never cuts off one of its commands.
+    (
+      flock 9
+      check "$ip" "$dev"
+      # Fire OS accepts one ADB client at a time; let go so a desktop can connect between checks.
+      adb disconnect "$dev" >/dev/null 2>&1
+    ) 9> "$STATE/$ip.lock"
   done
-  sleep "$INTERVAL" &
+  sleep "$FAST" &
   wait $!
 done

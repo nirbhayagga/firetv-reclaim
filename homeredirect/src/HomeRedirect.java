@@ -42,6 +42,7 @@ import java.util.regex.Pattern;
 public final class HomeRedirect extends IActivityController.Stub {
     private static final String AMAZON_HOME = "com.amazon.tv.launcher";
     private static final String APPSTORE = "com.amazon.venezia";
+    private static final String SHELL = "com.android.shell"; // the package of the uid this runs as
     private static final File OFF_SWITCH = new File("/data/local/tmp/homeredirect.off");
     private static final long DEBOUNCE_MS = 800;
     private static final long BROKEN_RULE_PASS_MS = 60_000;
@@ -119,9 +120,10 @@ public final class HomeRedirect extends IActivityController.Stub {
         this.am = am;
         Method found = null;
         for (Method m : am.getClass().getMethods()) {
-            if (m.getName().equals("startActivityAsUser") && m.getParameterTypes().length == 11) found = m;
+            int n = m.getParameterTypes().length;
+            if (m.getName().equals("startActivityAsUser") && (n == 11 || n == 12)) found = m;
         }
-        if (found == null) throw new IllegalStateException("startActivityAsUser(11 args) not found");
+        if (found == null) throw new IllegalStateException("startActivityAsUser(11 or 12 args) not found");
         startActivityAsUser = found;
         reloadIfChanged();
     }
@@ -368,7 +370,11 @@ public final class HomeRedirect extends IActivityController.Stub {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         selfStart.set(true);
         try {
-            return (Integer) startActivityAsUser.invoke(am, null, null, i, null, null, null, 0, 0, null, null, 0);
+            // Android 11 added callingFeatureId after callingPackage, and wants the package to match our uid.
+            Object[] args = startActivityAsUser.getParameterTypes().length == 12
+                    ? new Object[] {null, SHELL, null, i, null, null, null, 0, 0, null, null, 0}
+                    : new Object[] {null, SHELL, i, null, null, null, 0, 0, null, null, 0};
+            return (Integer) startActivityAsUser.invoke(am, args);
         } catch (Exception e) {
             log("start error: " + e.getCause());
             return -100;

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Debloat a Fire TV device (lists built on a Toshiba 43LF621U19 Fire TV Edition, Fire OS 6.7.1.1;
 # packages a device does not have are just skipped).
-# Usage: ./firetv-debloat.sh apply|restore <tv-ip>[:port]
+# Usage: ./firetv-debloat.sh <tv-ip>[:port] apply|restore   (the other order works too)
 # Safe to re-run, e.g. after a factory reset or a Fire OS update that undoes things.
 # KEEP, REMOVE, ALEXA and ANIMATION_SCALE in firetv.conf adjust it.
 set -u
-. "$(dirname "$0")/lib.sh" "${2:?usage: $0 apply|restore <tv-ip>[:port]}"
+case "${1:-}" in apply|restore) ACTION="$1"; DEV="${2:-}" ;; *) ACTION="${2:-}"; DEV="${1:-}" ;; esac
+case "$ACTION" in apply|restore) [[ -n "$DEV" ]] ;; *) false ;; esac || { echo "usage: $0 <tv-ip>[:port] apply|restore"; exit 1; }
+. "$(dirname "$0")/lib.sh" "$DEV"
 
 LOG="$DATA/logs/$IP.log"
 mkdir -p "$DATA/logs"
@@ -55,8 +57,11 @@ AMAZON_APPS=(
 OTA=(com.amazon.tv.forcedotaupdater.v2 com.amazon.tv.easyupgrade)
 DISABLE=("${TELEMETRY[@]}" "${ADS[@]}" "${AMAZON_APPS[@]}" "${OTA[@]}")
 [[ "$ALEXA" == off ]] && DISABLE+=("${ALEXA_PKGS[@]}")
-# Earlier versions disabled these; apply turns them back on (pairing the phone remote, TV inputs).
-UNDISABLE=(com.amazon.storm.lightning.tutorial com.amazon.tv.livetv)
+# Fire OS needs these (pairing the phone remote, TV inputs); apply turns them back on if anything
+# disabled them. So do packages KEEP or ALEXA=on now exclude, after an earlier run disabled them.
+ENABLE=(com.amazon.storm.lightning.tutorial com.amazon.tv.livetv)
+for p in "${TELEMETRY[@]}" "${ADS[@]}" "${AMAZON_APPS[@]}" "${OTA[@]}" "${ALEXA_PKGS[@]}"; do keep "$p" && ENABLE+=("$p"); done
+[[ "$ALEXA" == off ]] || ENABLE+=("${ALEXA_PKGS[@]}")
 
 # Fire OS refuses to disable these ("protected package"), so they're barred from running in the
 # background instead. The last two keep running on Fire OS 8 even when disabled.
@@ -83,7 +88,7 @@ PRIVACY=(
 FEATURED=(com.amazon.tv.settings.featured_item_video_enabled=0 com.amazon.tv.settings.featured_item_video_volume=0.0
   heads_up_notifications_enabled=0)
 
-case "${1:-}" in
+case "$ACTION" in
   apply)
     for kv in "${PRIVACY[@]}"; do sh settings put secure "${kv%%=*}" "${kv#*=}"; done
     for kv in "${FEATURED[@]}"; do sh settings put global "${kv%%=*}" "${kv#*=}"; done
@@ -93,14 +98,21 @@ case "${1:-}" in
       for k in window_animation_scale transition_animation_scale; do sh settings put "$ns" "$k" "$ANIMATION_SCALE"; done
       sh settings put "$ns" animator_duration_scale "$animator"
     done
-    for p in "${UNDISABLE[@]}"; do run pm list packages -d "$p" | grep -qx "package:$p" && sh pm enable "$p"; done
+    disabled=$'\n'$(run pm list packages -d)$'\n'
+    for p in "${ENABLE[@]}"; do
+      [[ "$disabled" == *$'\n'"package:$p"$'\n'* ]] || continue
+      printf '%s\t%s\n' "$p" "$(sh pm enable "$p" 2>&1 | tr -d '\r')" | tee -a "$LOG"
+    done
     for p in "${DISABLE[@]}"; do
       keep "$p" && continue
       printf '%s\t%s\n' "$p" "$(sh pm disable-user --user 0 "$p" 2>&1 | tr -d '\r')" | tee -a "$LOG"
     done
     for p in "${PROTECTED[@]}"; do
-      keep "$p" && continue
       installed "$p" || continue
+      if keep "$p"; then  # kept: allowed to run again, in case an earlier run blocked it
+        sh cmd appops set "$p" RUN_IN_BACKGROUND allow; sh cmd appops set "$p" RUN_ANY_IN_BACKGROUND allow 2>/dev/null
+        continue
+      fi
       sh cmd appops set "$p" RUN_IN_BACKGROUND ignore
       sh cmd appops set "$p" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null # Android 9+
       printf '%s\tbackground blocked\n' "$p" | tee -a "$LOG"
@@ -133,5 +145,4 @@ case "${1:-}" in
     echo "Privacy settings left as-is; toggle them in Settings > Preferences > Privacy Settings."
     echo "Apps uninstalled before their APKs were saved come back from the Appstore."
     ;;
-  *) echo "usage: $0 apply|restore <tv-ip>[:port]"; exit 1 ;;
 esac

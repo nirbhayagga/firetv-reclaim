@@ -6,7 +6,7 @@
 #            video quality for this screen
 #   timing   only set when it starts and when the device sleeps (SCREENSAVER_START_MIN, SCREENSAVER_RUN_SEC)
 #   media    copy media/all/ and media/<ip>/ to the device's Screensaver folder
-#   restore  switch back to Amazon's screensaver and Fire OS's timing
+#   restore  switch back to the screensaver and timing in setup's backup (Amazon's defaults without one)
 set -euo pipefail
 . "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port] apply|timing|media|restore}"
 
@@ -15,6 +15,7 @@ AERIAL=$PKG/.ui.screensaver.DreamActivity
 AMAZON=com.amazon.ftv.screensaver/.app.services.ScreensaverService
 DIR=/sdcard/Screensaver
 SETTINGS=/sdcard/Download/firetv-reclaim.avsettings
+APPLIED=/data/local/tmp/firetv-reclaim.screensaver  # what apply last imported, so the watchdog knows when to redo it
 q() { printf "'%s'" "${1//\'/\'\\\'\'}"; } # quote a path for the device shell
 
 # Fire OS 7.6 also reads contextual_screen_off_timeout, and 8.1's Ambient Experience overrides the
@@ -91,7 +92,7 @@ import_settings() {
 }
 
 apply() {
-  run pm path $PKG >/dev/null || { echo "$IP: Aerial Views isn't installed (add aerialviews to APPS)"; exit 1; }
+  installed $PKG || { echo "$IP: Aerial Views isn't installed (add aerialviews to APPS)"; exit 1; }
   local caps tmp
   caps=$(caps)
   tmp=$(mktemp)
@@ -109,13 +110,21 @@ apply() {
   else
     echo "$IP: Aerial Views is the screensaver; press IMPORT on the screen to apply its settings"
   fi
+  run "echo $(echo "$SCREENSAVER_QUALITY $SCREENSAVER_SOURCES" | md5sum | cut -c1-32) > $APPLIED"
+}
+
+# A setting's original value from setup's backup of the device, or the Fire OS default given.
+saved() { # <namespace> <key> <default>
+  local v
+  v=$(sed -n "s/^$2=//p" "$DATA/backup/$IP/settings_$1.txt" 2>/dev/null | head -1)
+  echo "${v:-$3}"
 }
 
 # Mirrors media/all and media/<ip> to the device's Screensaver folder. Files that would leave less
 # than MEDIA_RESERVE_MB free are skipped, so a big library can't fill the device.
 media() {
   [[ -d "$MEDIA" ]] || { echo "$IP: no media folder at $MEDIA"; return; }
-  local name src dest path size pushed=0 removed=0 skipped=0 mb=0
+  local name src dest path size pushed=0 removed=0 skipped=0 mb=0 free
   for name in all "$IP"; do
     src="$MEDIA/$name"; dest="$DIR/$name"
     # Only folders that exist are mirrored (an empty one clears the device's copy); a missing one is
@@ -132,12 +141,13 @@ media() {
       unset 'have[$path]'
       removed=$((removed + 1))
     done
+    free=$(free_mb)  # read once per folder, then kept up to date from what's copied
     while read -r path; do
       [[ -z "$path" || -n "${have[$path]-}" ]] && continue
       size=${want[$path]}
-      if ((size / 1048576 + MEDIA_RESERVE_MB > $(free_mb))); then skipped=$((skipped + 1)); continue; fi
+      if ((size / 1048576 + MEDIA_RESERVE_MB > free)); then skipped=$((skipped + 1)); continue; fi
       a push "$src/${path#./}" "$dest/${path#./}" >/dev/null 2>&1
-      pushed=$((pushed + 1)); mb=$((mb + size / 1048576))
+      pushed=$((pushed + 1)); mb=$((mb + size / 1048576)); free=$((free - size / 1048576 - 1))
     done < <(printf '%s\n' "${!want[@]}" | sort)
   done
   run "find $(q "$DIR") -mindepth 1 -depth -type d -exec rmdir {} + 2>/dev/null; true"
@@ -149,6 +159,10 @@ case "${2:-}" in
   apply) apply ;;
   timing) timing ;;
   media) media ;;
-  restore) set_screensaver "$AMAZON" 1; set_timing 300000 840000; echo "$IP: Amazon's screensaver and Fire OS timing are back" ;;
+  restore)
+    set_screensaver "$(saved secure screensaver_components "$AMAZON")" "$(saved secure amazon_ambient_enabled 1)"
+    set_timing "$(saved system screen_off_timeout 300000)" "$(saved secure sleep_timeout 840000)"
+    run rm -f "$APPLIED"
+    echo "$IP: the original screensaver and timing are back" ;;
   *) echo "usage: $0 <device-ip>[:port] apply|timing|media|restore"; exit 1 ;;
 esac

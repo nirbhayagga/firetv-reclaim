@@ -2,12 +2,24 @@
 # Brings a set-up device in line with APPS and REMOVE after they change: installs missing APPS,
 # uninstalls apps taken out of APPS, uninstalls REMOVE apps (their APKs saved first) and puts back
 # apps taken out of REMOVE. The watchdog runs it when they change, e.g. from the phone page's Settings.
-# Usage: ./apps.sh <device-ip>[:port]
+# Exits 1 if an APPS app still isn't installed at the end, so the watchdog tries again later.
+# With update, it installs the newest release of each APPS app that has one.
+# Usage: ./apps.sh <device-ip>[:port] [update]
 set -euo pipefail
-. "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port]}"
+. "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port] [update]}"
 connect
 listed() { [[ " $1 " == *" $2 "* ]]; } # <list> <name>
 home=$(app_package "${HOME_APP:-}")
+
+if [[ "${2:-}" == update ]]; then
+  updatable=()
+  for n in $APPS; do
+    case "$(app_field "$n" 3)" in github:*|kodi|vlc) updatable+=("$n") ;; esac
+  done
+  (( ${#updatable[@]} )) || { echo "no apps to update"; exit 0; }
+  install_apps -changed "${updatable[@]}"
+  exit
+fi
 
 missing=()
 for n in $APPS; do installed "$(app_package "$n")" || missing+=("$n"); done
@@ -44,3 +56,13 @@ for n in $before; do
   fi
 done
 run "echo '$REMOVE' > $REMOVE_LIST"
+
+# Apps that need a newer Android are skipped on purpose; anything else still missing is a failure.
+failed=()
+sdk=$(run getprop ro.build.version.sdk)
+for n in "${missing[@]+"${missing[@]}"}"; do
+  min=$(app_option "$n" sdk)
+  [[ -n "$min" ]] && (( min > ${sdk:-0} )) && continue
+  installed "$(app_package "$n")" || failed+=("$n")
+done
+if (( ${#failed[@]} )); then echo "Still not installed: ${failed[*]}"; exit 1; fi

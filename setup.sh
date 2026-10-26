@@ -23,7 +23,7 @@ appstore() {
   run input keyevent HOME >/dev/null
 }
 
-if [[ ! -x "$ADB" ]]; then
+if [[ ! -x "$ADB" ]]; then  # lib.sh found neither tools/platform-tools/adb nor adb on the PATH
   step "Downloading adb (Google platform-tools)"
   mkdir -p "$ROOT/tools"
   curl -fsSL -o "$ROOT/tools/platform-tools.zip" https://dl.google.com/android/repository/platform-tools-latest-linux.zip
@@ -60,7 +60,7 @@ if [[ ! -d "$BK" ]]; then
 fi
 
 step "Debloating"
-"$ROOT/firetv-debloat.sh" apply "$TV"
+"$ROOT/firetv-debloat.sh" "$TV" apply
 
 if [[ -n "$APPS" ]]; then
   step "Installing apps: $APPS"
@@ -86,7 +86,8 @@ if (( REBOOT )); then
   sleep 10
 fi
 
-if [[ -n "$("$ROOT/homeredirect/homeredirect.sh" "$TV" rules)" ]]; then
+RULES=$("$ROOT/homeredirect/homeredirect.sh" "$TV" rules)
+if [[ -n "$RULES" ]]; then
   step "Starting the home screen / remote button redirect"
   "$ROOT/homeredirect/homeredirect.sh" "$TV" deploy
 fi
@@ -98,10 +99,12 @@ if [[ " $APPS " == *" aerialviews "* ]]; then
 fi
 
 run "date '+%F %T' > $MARKER"
-cat <<EOF
-
-Done, $(free_mb) MB free. On the device:
-  - Open Projectivy once and finish its setup (allow TV listings; notification access is optional).
-  - Settings > Preferences > Featured Content: turn video/audio autoplay off.
-The redirect stops if the device loses power; the homelab watchdog (watchdog/) restarts it.
-EOF
+echo
+echo "Done, $(free_mb) MB free."
+[[ " $APPS " == *" projectivy "* ]] &&
+  echo "On the device, open Projectivy once and finish its setup (allow TV listings; notification access is optional)."
+[[ -n "$HOME_APP" ]] ||
+  echo "Amazon's home stays: in Settings > Preferences > Featured Content, turn video and audio autoplay off."
+[[ -n "$RULES" ]] &&
+  echo "The redirect stops if the device loses power; the homelab watchdog (watchdog/) restarts it."
+exit 0

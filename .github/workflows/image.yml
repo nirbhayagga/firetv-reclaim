@@ -3,7 +3,7 @@ name: image
 on:
   push:
     branches: [main]
-    paths: [homeredirect/**, watchdog/**, .dockerignore, .github/workflows/image.yml]
+    paths: [homeredirect/**, watchdog/**, presets/**, "*.sh", "*.conf", fetch_apks.py, .dockerignore, .github/workflows/image.yml]
   workflow_dispatch:
 
 permissions:

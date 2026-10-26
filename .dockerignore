@@ -1,6 +1,15 @@
 *
 !homeredirect/build.sh
+!homeredirect/homeredirect.sh
 !homeredirect/rules.conf
 !homeredirect/src/
 !homeredirect/stubs/
+!setup.sh
+!firetv-debloat.sh
+!screensaver.sh
+!lib.sh
+!firetv.conf
+!fetch_apks.py
 !watchdog/watchdog.sh
+!apps.conf
+!presets/

@@ -5,12 +5,18 @@ FROM --platform=$BUILDPLATFORM alpine:3.22 AS dex
 RUN apk add --no-cache bash curl unzip openjdk21-jdk
 ENV PATH="/usr/lib/jvm/default-jvm/bin:$PATH"
 WORKDIR /src
-COPY homeredirect/ homeredirect/
+COPY homeredirect/build.sh homeredirect/
+COPY homeredirect/src/ homeredirect/src/
+COPY homeredirect/stubs/ homeredirect/stubs/
 RUN homeredirect/build.sh
 
+# The scripts keep the repo layout under /app, so setup.sh works the same as from a clone.
 FROM alpine:3.22
-RUN apk add --no-cache android-tools
-COPY --from=dex /src/homeredirect/homeredirect.dex /app/homeredirect.dex
-COPY homeredirect/rules.conf /app/rules.conf
-COPY watchdog/watchdog.sh /watchdog.sh
-ENTRYPOINT ["/bin/sh", "/watchdog.sh"]
+RUN apk add --no-cache android-tools bash python3
+COPY setup.sh firetv-debloat.sh screensaver.sh lib.sh firetv.conf apps.conf fetch_apks.py /app/
+COPY presets/ /app/presets/
+COPY homeredirect/homeredirect.sh homeredirect/rules.conf /app/homeredirect/
+COPY --from=dex /src/homeredirect/homeredirect.dex /app/homeredirect/
+COPY watchdog/watchdog.sh /app/watchdog/
+ENV ADB=/usr/bin/adb CONFIG_DIR=/config MEDIA=/media DATA=/data
+ENTRYPOINT ["/bin/sh", "/app/watchdog/watchdog.sh"]

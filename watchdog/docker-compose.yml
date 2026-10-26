@@ -7,7 +7,10 @@ services:
     restart: unless-stopped
     environment:
       DEVICES: "192.168.1.50 192.168.1.51"   # space-separated Fire TV IPs (ip or ip:port)
-      INTERVAL: "60"
+      INTERVAL: "60"                         # seconds between checks
+      SETUP: "1"                             # run the full setup on devices that haven't had it; 0 = only keep them running
     volumes:
       - ./adb:/root/.android   # ADB key: allow it once on each device when it first connects
-      - ./rules:/rules:ro      # optional rules.conf / rules-<ip>.conf; the image ships the defaults
+      - ./config:/config:ro    # optional firetv.conf, firetv-<ip>.conf, rules.conf, rules-<ip>.conf
+      - ./media:/media:ro      # your screensaver videos/photos: all/ for every device, <ip>/ for one
+      - ./data:/data           # backups and logs from setup, downloaded apps

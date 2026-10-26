@@ -12,3 +12,4 @@ watchdog/media/
 watchdog/data/
 remote/
 __pycache__/
+rules-*.conf

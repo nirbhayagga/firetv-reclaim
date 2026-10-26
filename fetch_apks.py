@@ -127,9 +127,10 @@ def main():
             if sha256(dest) != expected:
                 dest.unlink()
                 sys.exit(f"{n}: checksum mismatch for {name}")
-        if index.get(n) not in (None, name):  # a release with a new file name replaced the old one
-            (out / index[n]).unlink(missing_ok=True)
-        index[n] = name
+        key = f"{n}@{abi}"  # devices of different ABIs share the folder
+        if index.get(key) not in (None, name):  # a release with a new file name replaced the old one
+            (out / index[key]).unlink(missing_ok=True)
+        index[key] = name
         (out / INDEX).write_text(json.dumps(index, indent=1))
         print(dest)
 

@@ -343,7 +343,7 @@ public final class HomeRedirect extends IActivityController.Stub {
 
         @Override
         public void run() {
-            int res = owner.startTarget(rule.target);
+            int res = owner.startTarget(rule.target, !rule.isHome());
             log(rule.when + " -> " + rule.target + " (" + res + ")");
             if (res < 0) {
                 rule.brokenUntil = SystemClock.uptimeMillis() + BROKEN_RULE_PASS_MS;
@@ -369,7 +369,9 @@ public final class HomeRedirect extends IActivityController.Stub {
         }
     }
 
-    private int startTarget(String target) {
+    /** Starts a rule's target. A missing app opens its Appstore page when the rule is a button's; the
+     * home rule returns -1 instead, so Amazon's home gets through rather than an Appstore page you can't leave. */
+    private int startTarget(String target, boolean appstoreFallback) {
         if (target.startsWith("key:")) return injectKey(target.substring(4));
         if (target.startsWith("view:")) {
             return start(new Intent(Intent.ACTION_VIEW, Uri.parse(target.substring(5))));
@@ -381,6 +383,10 @@ public final class HomeRedirect extends IActivityController.Stub {
         }
         ComponentName c = launchActivity(target);
         if (c == null) {
+            if (!appstoreFallback) {
+                log("no launcher activity in " + target + " (not installed?)");
+                return -1;
+            }
             // Not installed: open its Appstore page, so the button does something (press Get) instead of nothing.
             log("no launcher activity in " + target + " (not installed?), opening its Appstore page");
             return start(new Intent(Intent.ACTION_VIEW, Uri.parse("amzn://apps/android?p=" + target)));

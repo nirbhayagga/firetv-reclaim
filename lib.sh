@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared by the scripts: device address, adb, settings and the app catalog.
 # Usage: . lib.sh <device-ip>[:port]
 
@@ -113,7 +114,8 @@ fetch_apps() { # <abi> <name>...
   local abi="$1"; shift
   mkdir -p "$DATA/apks"
   if command -v flock >/dev/null; then
-    flock -w 600 "$DATA/apks/.lock" python3 -I "$ROOT/fetch_apks.py" "$DATA/apks" "$abi" "$@"
+    # BusyBox's flock (the Docker image) takes no -w, so the plain form.
+    flock "$DATA/apks/.lock" python3 -I "$ROOT/fetch_apks.py" "$DATA/apks" "$abi" "$@"
   else
     python3 -I "$ROOT/fetch_apks.py" "$DATA/apks" "$abi" "$@"
   fi

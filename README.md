@@ -118,7 +118,7 @@ Needs Linux with `curl`, `unzip` and `python3`. `adb` is downloaded into `tools/
 
 Backups go to `backup/<ip>/` and a log of what changed to `logs/<ip>.log`.
 
-The helper stops when the device reboots or loses power. Run `homeredirect/homeredirect.sh <ip> start` to start it again, or use the Docker watchdog.
+The helper stops when the device reboots or loses power. These TVs also reboot by themselves now and then: after a set number of sleeps, the firmware powers the TV off for real instead of suspending it, and the next power-on is a fresh boot. Run `homeredirect/homeredirect.sh <ip> start` to start it again, or use the Docker watchdog.
 
 ### With Docker (homelab)
 

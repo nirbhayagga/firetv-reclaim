@@ -1,19 +1,21 @@
 """Download apps from apps.conf and verify their SHA-256 checksums before printing their paths.
 
 Usage: python3 -I fetch_apks.py <out-dir> <abi> <app> [app ...]   (abi from `getprop ro.product.cpu.abi`)
-GitHub apps are checked against the digest GitHub publishes for each release asset, Kodi against the
-.sha256 file on its mirror. Prints the path of each verified APK, one per line. Already-downloaded
+GitHub apps are checked against the digest GitHub publishes for each release asset, Kodi and VLC
+against the .sha256 file on their download server. Prints the path of each verified APK, one per line. Already-downloaded
 files that still match are reused.
 """
 import fnmatch
 import hashlib
 import json
+import re
 import sys
 import urllib.request
 from pathlib import Path
 
 CATALOG = Path(__file__).with_name("apps.conf")
 KODI_DIRS = {"armeabi-v7a": "arm", "arm64-v8a": "arm64"}
+VLC_DIR = "https://download.videolan.org/pub/videolan/vlc-android/last/"
 
 
 def catalog():
@@ -62,17 +64,35 @@ def kodi(abi):
     return name, url, expected
 
 
+def vlc(abi):
+    """VideoLAN keeps the newest release in last/, one APK per ABI."""
+    found = re.findall(rf'href="(VLC-Android-[\d.]+-{re.escape(abi)}\.apk)"', get(VLC_DIR).read().decode())
+    if not found:
+        sys.exit(f"vlc: no build for {abi}")
+    name = found[0]
+    expected = get(VLC_DIR + name + ".sha256").read().decode().split()[0]
+    return name, VLC_DIR + name, expected
+
+
+def source(spec, abi):
+    if spec == "kodi":
+        return kodi(abi)
+    if spec == "vlc":
+        return vlc(abi)
+    return github(spec.removeprefix("github:"), abi)
+
+
 def main():
     out, abi, names = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     apps = catalog()
     for n in names:
         if n not in apps:
             sys.exit(f"unknown app {n}; apps.conf has {' '.join(apps)}")
-        if not (apps[n].startswith("github:") or apps[n] == "kodi"):
+        if not (apps[n].startswith("github:") or apps[n] in ("kodi", "vlc")):
             sys.exit(f"{n} comes from {apps[n]}, not a download; list it in APPSTORE instead")
     out.mkdir(parents=True, exist_ok=True)
     for n in names:
-        name, url, expected = kodi(abi) if apps[n] == "kodi" else github(apps[n].removeprefix("github:"), abi)
+        name, url, expected = source(apps[n], abi)
         dest = out / name
         if not (dest.exists() and sha256(dest) == expected):
             urllib.request.urlretrieve(url, dest)

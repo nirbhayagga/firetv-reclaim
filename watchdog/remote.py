@@ -61,7 +61,6 @@ class Failed(Exception):
 
 API_KEY = "0987654321"  # the same for every Fire TV
 TLS = ssl._create_unverified_context()  # the devices use self-signed certificates
-PAIRING_SCREEN = "com.amazon.storm.lightning.tutorial"  # shows the PIN; older debloats disabled it
 API_SERVER = "com.amazon.tv.turnstile"  # serves the API; once stuck, it answers nothing until restarted
 API_KEYS = {"up": "dpad_up", "down": "dpad_down", "left": "dpad_left", "right": "dpad_right",
             "ok": "select", "back": "back", "home": "home"}
@@ -194,7 +193,9 @@ class Api:
 
 KEYS = {"backspace": "KEYCODE_DEL", "back": "KEYCODE_BACK", "home": "KEYCODE_HOME",
         "up": "KEYCODE_DPAD_UP", "down": "KEYCODE_DPAD_DOWN", "left": "KEYCODE_DPAD_LEFT",
-        "right": "KEYCODE_DPAD_RIGHT", "ok": "KEYCODE_DPAD_CENTER", "playpause": "KEYCODE_MEDIA_PLAY_PAUSE"}
+        "right": "KEYCODE_DPAD_RIGHT", "ok": "KEYCODE_DPAD_CENTER", "playpause": "KEYCODE_MEDIA_PLAY_PAUSE",
+        "volup": "KEYCODE_VOLUME_UP", "voldown": "KEYCODE_VOLUME_DOWN", "mute": "KEYCODE_VOLUME_MUTE",
+        "sleep": "KEYCODE_SLEEP", "wake": "KEYCODE_WAKEUP"}
 CLEAR = "KEYCODE_MOVE_END" + " KEYCODE_DEL" * 80
 # Display names for apps.conf names that don't capitalise into one.
 PRETTY = {"aerialviews": "Aerial Views", "disneyplus": "Disney+", "tvbro": "TV Bro", "youtube": "YouTube",
@@ -312,13 +313,14 @@ INSTALLABLE = ("github:", "kodi", "vlc")  # apps.conf sources the watchdog can i
 
 
 def catalog():
-    """apps.conf: {name: (package or package/activity, source)}."""
+    """apps.conf: {name: (package or package/activity, source, {option: value})}."""
     apps = {}
     with open(os.path.join(ROOT, "apps.conf")) as f:
         for line in f:
-            cols = line.split()
-            if len(cols) >= 3 and not cols[0].startswith("#"):
-                apps[cols[0]] = (cols[1], cols[2])
+            cols = line.split("#", 1)[0].split()
+            if len(cols) >= 3:
+                options = dict(o.split("=", 1) for o in cols[3:] if "=" in o)
+                apps[cols[0]] = (cols[1], cols[2], options)
     return apps
 
 
@@ -359,6 +361,10 @@ def watchdog_status(ip):
     except (OSError, ValueError):
         return None
     status = {"reachable": reachable == "1", "helper": {"1": True, "0": False}.get(helper),
+              # n: no rules, so no helper is wanted (e.g. the minimal preset)
+              "helper_wanted": helper != "n",
+              # u: the TV is waiting for "Allow USB debugging"; -: another computer holds its ADB slot
+              "adb": {"u": "unauthorized", "-": "busy"}.get(helper, "ok") if reachable == "1" else None,
               "booted": int(booted) if booted.isdigit() else None, "checked": int(checked)}
     wake, app, play = (fields[4:] + ["-"] * 3)[:3]
     if wake != "-":
@@ -379,14 +385,17 @@ def watching(ip):
 def choices(device, settings):
     """What each setting can be set to; device details are left out while it can't be reached."""
     apps = catalog()
-    by_package = {target.split("/")[0]: name for name, (target, _) in apps.items()}
+    by_package = {target.split("/")[0]: name for name, (target, _, _) in apps.items()}
     try:
-        out = shell(device, "pm list packages; echo ---; dumpsys tv_input | grep -o 'hdmi_port=[0-9]*' | sort -u")
+        out = shell(device, "pm list packages; echo ---; dumpsys tv_input | grep -o 'hdmi_port=[0-9]*' | sort -u; "
+                            "echo ---; getprop ro.build.version.sdk")
         launchable = adb_apps(device)
     except Failed:
         out, launchable = None, []
-    packages = set(re.findall(r"^package:(\S+)", out.partition("---")[0], re.M)) if out else None
-    hdmi = sorted(set(re.findall(r"hdmi_port=(\d+)", out or "")), key=int)
+    parts = (out or "").split("---") + ["", ""]
+    packages = set(re.findall(r"^package:(\S+)", parts[0], re.M)) if out else None
+    hdmi = sorted(set(re.findall(r"hdmi_port=(\d+)", parts[1])), key=int)
+    sdk = int(parts[2].strip()) if parts[2].strip().isdigit() else None
 
     targets = [{"value": "key:TV_INPUT_HDMI_" + n, "name": "HDMI " + n} for n in hdmi]
     for app in launchable:
@@ -401,6 +410,9 @@ def choices(device, settings):
     def installed(name):
         return None if packages is None else apps[name][0].split("/")[0] in packages
 
+    def fits(options):  # an app's sdk= option against the device's Android version, once known
+        return sdk is None or not options.get("sdk", "").isdigit() or int(options["sdk"]) <= sdk
+
     buttons = [{"key": k, "name": n} for k, n in BUTTON_NAMES.items()]
     buttons += [{"key": k, "name": k} for k in settings["buttons"] if k not in BUTTON_NAMES]
     return {
@@ -408,10 +420,11 @@ def choices(device, settings):
         "targets": targets,
         "buttons": buttons,
         "apps": [{"value": n, "name": pretty(n), "installed": installed(n)}
-                 for n, (_, source) in apps.items() if source.startswith(INSTALLABLE)],
+                 for n, (_, source, options) in apps.items()
+                 if source.startswith(INSTALLABLE) and (fits(options) or n in settings["apps"])],
         # Preinstalled Appstore apps the device has, or that REMOVE already took off it
         "remove": [{"value": n, "name": pretty(n), "installed": installed(n)}
-                   for n, (_, source) in apps.items() if source == "appstore"
+                   for n, (_, source, _) in apps.items() if source == "appstore"
                    and (n in settings["remove"] or installed(n) is not False)],
     }
 
@@ -426,10 +439,15 @@ def save_settings(device, req):
         buttons = req["buttons"] if isinstance(req["buttons"], dict) else {}
         if not all(BUTTON.fullmatch(str(k)) for k in buttons):
             raise Failed("bad button name")
+        for value in buttons.values():
+            if value and not (isinstance(value, str) and TARGET.fullmatch(value)):
+                raise Failed("%s isn't an app, package or key:<KEYCODE>" % value)
         new["BUTTONS"] = " ".join("%s=%s" % (k, v) for k, v in buttons.items() if v)
     for key, field, allowed in (("APPS", "apps", INSTALLABLE), ("REMOVE", "remove", ("appstore",))):
         if field in req:
-            names = list(dict.fromkeys(str(n) for n in req[field] or []))
+            if not isinstance(req[field], list):
+                raise Failed("%s must be a list of app names" % field)
+            names = list(dict.fromkeys(str(n) for n in req[field]))
             for n in names:
                 if n not in apps or not apps[n][1].startswith(allowed):
                     raise Failed("%s isn't an app that can be %s here" % (n, "installed" if key == "APPS" else "removed"))
@@ -441,9 +459,9 @@ def save_settings(device, req):
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                 raise Failed("%s must be a whole number from %d to %d" % (field, low, high))
             new[key] = str(value)
-    for value in [new.get("HOME_APP", ""), *new.get("BUTTONS", "").replace("=", " ").split()]:
-        if value and not TARGET.fullmatch(value):
-            raise Failed("%s isn't an app, package or key:<KEYCODE>" % value)
+    home_value = new.get("HOME_APP", "")
+    if home_value and not TARGET.fullmatch(home_value):
+        raise Failed("%s isn't an app, package or key:<KEYCODE>" % home_value)
     home = new.get("HOME_APP", current["home_app"])
     if home and (home in set(current["apps"]) - set(new.get("APPS", " ".join(current["apps"])).split())
                  or home in new.get("REMOVE", "").split()):
@@ -488,10 +506,16 @@ def write_conf(ip, values):
     os.replace(tmp, path)
 
 
-def request_apply(device):
-    """Makes the watchdog's next quick check a full one, which applies the settings."""
+def request_apply(device, everything=False):
+    """Makes the watchdog's next quick check a full one, which applies the settings. With everything,
+    it also forgets what it applied before, so apps, screensaver and media are all done again."""
+    flag(device, "apply", "all" if everything else "")
+
+
+def flag(device, name, content=""):
     os.makedirs(STATE, exist_ok=True)
-    open(os.path.join(STATE, device.split(":")[0] + ".apply"), "a").close()
+    with open(os.path.join(STATE, "%s.%s" % (device.split(":")[0], name)), "w") as f:
+        f.write(content)
 
 
 # --- Requests ---
@@ -528,13 +552,7 @@ def handle(path, device, req):
                 pass
         return {"paired": paired, "keyboard": kb}
     if path == "/pair/start":
-        try:
-            api.show_pin()
-        except Failed as e:
-            if "ActivityNotFound" not in str(e):
-                raise
-            shell(device, "pm enable " + PAIRING_SCREEN)  # the PIN screen was disabled by an older debloat
-            api.show_pin()
+        api.show_pin()
         return {"note": "Enter the PIN shown on the TV"}
     if path == "/pair/verify":
         api.verify(re.sub(r"\D", "", str(req.get("pin", ""))))
@@ -573,6 +591,11 @@ def handle(path, device, req):
             shell(device, "input keyevent " + CLEAR)
         elif key == "playpause":
             either(api, api.play_pause, lambda: shell(device, "input keyevent " + KEYS[key]))
+        elif key == "wake":
+            try:
+                shell(device, "input keyevent " + KEYS[key])
+            except Failed:
+                api.wake()
         elif key in API_KEYS:
             either(api, lambda: api.key(key), lambda: shell(device, "input keyevent " + KEYS[key]))
         elif key in KEYS:
@@ -610,8 +633,11 @@ def handle(path, device, req):
         return {"note": "Saved; the watchdog applies it within %d seconds" % FAST if changed else "No changes",
                 "changed": sorted(changed)}
     if path == "/settings/apply":
-        request_apply(device)
-        return {"note": "The watchdog applies the settings again within %d seconds" % FAST}
+        request_apply(device, everything=True)
+        return {"note": "The watchdog applies everything again within %d seconds" % FAST}
+    if path == "/settings/update":
+        flag(device, "update")
+        return {"note": "The watchdog installs any newer app releases within %d seconds; its log says which" % FAST}
     if path == "/launch":
         app = str(req.get("id", ""))
         if not re.fullmatch(r"[\w.]+(/[\w.$]+)?", app):
@@ -659,9 +685,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         # Another site open in someone's browser can't send keys: it can only post forms (not JSON)
         # without asking first, and cross-site requests carry a foreign Origin.
-        origin = self.headers.get("Origin")
-        if self.headers.get_content_type() != "application/json" or (
-                origin and urlsplit(origin).netloc != self.headers.get("Host")):
+        if self.headers.get_content_type() != "application/json" or not self.same_site():
             return self.reply(403, {"error": "refused"})
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -670,6 +694,8 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             return self.reply(400, {"error": "bad request"})
+        if not isinstance(req, dict):
+            return self.reply(400, {"error": "bad request"})
         device = req.get("device")
         if device not in DEVICES:
             return self.reply(400, {"error": "unknown device"})
@@ -677,9 +703,24 @@ class Handler(BaseHTTPRequestHandler):
             result = handle(self.path, device, req)
         except Failed as e:
             return self.reply(502, {"error": str(e)})
+        except Exception as e:  # a bug; answer instead of dropping the connection
+            print("%s: %s: %s" % (self.path, type(e).__name__, e), flush=True)
+            return self.reply(500, {"error": "the watchdog hit an error: %s" % type(e).__name__})
         if result is None:
             return self.reply(404, {"error": "not found"})
         self.reply(200, result)
+
+    def same_site(self):
+        """Did the request come from this page? Browsers say so in Sec-Fetch-Site; older ones send an
+        Origin, which is compared with the address the browser used: the Host header, or the one a
+        reverse proxy passes on in X-Forwarded-Host when it rewrites Host."""
+        if self.headers.get("Sec-Fetch-Site") in ("same-origin", "none"):
+            return True
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True  # no browser involved
+        hosts = {self.headers.get("Host", ""), self.headers.get("X-Forwarded-Host", "").split(",")[0].strip()}
+        return urlsplit(origin).netloc in hosts
 
     def reply(self, code, data):
         self.send(code, "application/json", json.dumps(data).encode())
@@ -774,6 +815,10 @@ label.field { flex-direction: column; align-items: stretch; gap: 4px; margin-top
   <button data-key="left" aria-label="Left">&#9664;</button><button data-key="ok">OK</button><button data-key="right" aria-label="Right">&#9654;</button>
   <button data-key="playpause" aria-label="Play or pause">&#9199;</button><button data-key="down" aria-label="Down">&#9660;</button><button data-key="enter">Enter</button>
 </div>
+<div class="row">
+  <button data-key="voldown" aria-label="Volume down">Vol &minus;</button><button data-key="mute">Mute</button><button data-key="volup" aria-label="Volume up">Vol +</button>
+  <button data-key="sleep">Sleep</button><button data-key="wake">Wake</button>
+</div>
 <div id="status" role="status"></div>
 <h2>Apps</h2>
 <div class="apps" id="apps"><span class="muted">Loading...</span></div>
@@ -795,6 +840,7 @@ label.field { flex-direction: column; align-items: stretch; gap: 4px; margin-top
   <div class="row">
     <button type="button" class="primary" id="save">Save</button>
     <button type="button" id="reapply">Apply again</button>
+    <button type="button" id="update">Update apps</button>
   </div>
 </details>
 <script>
@@ -879,8 +925,11 @@ $("device").onchange = () => { $("text").value = ""; refresh(); loadSettings(); 
 function health(s, device) {
   if (!s) return "The watchdog hasn't checked this TV yet.";
   if (!s.reachable) return "The TV is asleep or off. You can still change settings; they apply when it's back.";
-  const parts = [s.helper === true ? "Home and buttons active" : s.helper === false ? "Helper not running"
-                                   : "Another computer has the TV's ADB connection"];
+  if (s.adb === "unauthorized") return "Waiting for you to allow USB debugging on the TV screen (tick Always allow).";
+  const parts = [s.adb === "busy" ? "Another computer has the TV's ADB connection"
+                 : s.helper === true ? "Home and buttons active"
+                 : s.helper_wanted === false ? "Amazon's home and the remote's buttons are stock"
+                 : s.helper === false ? "Helper not running" : "Helper state unknown"];
   if (s.screen) parts.push((s.screen === "on" && { playing: "Playing", paused: "Paused" }[s.playback])
                            || { on: "Screen on", screensaver: "Screensaver", off: "Screen off" }[s.screen]);
   if (s.booted) parts.push("on since " + new Date(s.booted * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }));
@@ -902,10 +951,14 @@ function checks(box, choices, picked) {
     return l;
   }));
 }
+let settingsFor = null;  // the device whose settings the form shows; Save is off until it's loaded
 async function loadSettings() {
   if (!$("settings").open) return;
+  const device = $("device").value;
+  settingsFor = null; $("save").disabled = true;
   $("health").textContent = "Loading...";
   const data = await post("/settings", {}, true);
+  if (device !== $("device").value) return;  // switched TVs meanwhile; that load is on its way
   if (!data) { $("health").textContent = "Couldn't load the settings."; return; }
   const { settings, choices } = data;
   $("health").textContent = health(data.status, choices.device);
@@ -921,9 +974,11 @@ async function loadSettings() {
   $("screensaver").hidden = !settings.apps.includes("aerialviews");
   $("ss-start").value = settings.screensaver_start_min ?? "";
   $("ss-run").value = settings.screensaver_run_sec ?? "";
+  settingsFor = device; $("save").disabled = false;
 }
 $("settings").ontoggle = loadSettings;
 $("save").onclick = async () => {
+  if (settingsFor !== $("device").value) { $("status").textContent = "The settings are still loading"; return; }
   const picked = (id) => [...$(id).querySelectorAll("input:checked")].map((i) => i.value);
   const buttons = {};
   $("buttons").querySelectorAll("select").forEach((s) => { buttons[s.name] = s.value; });
@@ -934,6 +989,7 @@ $("save").onclick = async () => {
   await post("/settings/save", body);
 };
 $("reapply").onclick = () => post("/settings/apply", {});
+$("update").onclick = () => post("/settings/update", {});
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {  // an installed app stays open in the background
   if (document.hidden) hiddenAt = Date.now();

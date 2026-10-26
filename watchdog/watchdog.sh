@@ -2,17 +2,19 @@
 # Looks after each device in $DEVICES (space-separated, ip or ip:port):
 # - runs setup.sh once on a device that hasn't been set up (SETUP=0 turns this off)
 # - starts HomeRedirect after a reboot or power cut, pushes changed rules (picked up live) or a new
-#   dex (helper restarted)
+#   dex (helper restarted), and stops the helper when a device no longer has rules
+# - installs and removes apps, and sets the screensaver up, when their settings change
 # - copies $MEDIA/all and $MEDIA/<ip> to the screensaver when they change
 # - with REMOTE_PORT set, serves a phone keyboard page for typing into the TVs
+# - with NOTIFY_URL set, posts a line there (ntfy, a Home Assistant webhook) when a device needs you
 # Settings and rules come from $CONFIG_DIR (firetv.conf, firetv-<ip>.conf, rules.conf, rules-<ip>.conf)
 # on top of the image defaults, the same way setup.sh reads them.
 #
-# Every FAST seconds it checks whether each device is up, has rebooted and runs the helper, so the
-# helper is back within seconds of a reboot. The rest (setup, apps, screensaver timing, media, rules,
-# dex) runs every INTERVAL seconds, right after a reboot, and when the phone page saves settings.
-# While Home Assistant or the phone page is watching a device, the quick check also reads whether its
-# screen is on, the app in front and whether it's playing.
+# Each device has its own loop. Every FAST seconds it checks whether the device is up, has rebooted and
+# runs the helper, so the helper is back within seconds of a reboot. The rest (setup, apps, screensaver,
+# media, rules, dex) runs every INTERVAL seconds, right after a reboot, and when the phone page saves
+# settings. While Home Assistant or the phone page is watching a device, the quick check also reads
+# whether its screen is on, the app in front and whether it's playing.
 set -u -o pipefail
 APP="${APP:-/app}"
 export CONFIG_DIR="${CONFIG_DIR:-/config}" MEDIA="${MEDIA:-/media}" DATA="${DATA:-/data}" ADB="${ADB:-adb}"
@@ -21,19 +23,29 @@ FAST="${FAST:-10}"
 INTERVAL="${INTERVAL:-60}"
 SETUP="${SETUP:-1}"
 RETRY_REFUSED="${RETRY_REFUSED:-3600}"
+NOTIFY_URL="${NOTIFY_URL:-}"
 DIR=/data/local/tmp
+HR="$APP/homeredirect/homeredirect.sh"
 mkdir -p "$STATE"
 
 log() { echo "$(date '+%F %T') $*"; }
+# Logs, and with NOTIFY_URL set also posts the line there (busybox wget in the image; GNU wget elsewhere).
+notify() {
+  log "$*"
+  [ -n "$NOTIFY_URL" ] || return 0
+  wget -q -O /dev/null -T 5 --header "Title: firetv-reclaim" --post-data "$*" "$NOTIFY_URL" >/dev/null 2>&1 &
+}
 md5() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
 remote_md5() { adb -s "$1" shell md5sum "$2" 2>/dev/null | cut -d' ' -f1; }
+remote_cat() { adb -s "$1" shell cat "$2" 2>/dev/null | tr -d '\r'; }
 running() { adb -s "$1" shell pidof homeredirect >/dev/null 2>&1; }
 # True if <state file> was written less than RETRY_REFUSED seconds ago.
 recent() { [ -f "$1" ] && [ $(( $(date +%s) - $(cat "$1") )) -lt "$RETRY_REFUSED" ]; }
 # A device in deep sleep is off the network; find out in 2 seconds instead of waiting on adb.
 reachable() { timeout 2 bash -c ": < /dev/tcp/$1/$2" 2>/dev/null; }
-# For the phone page and Home Assistant: reachable (1/0), helper running (1/0/-), boot time, check time,
-# then if watched: wakefulness (Awake, Asleep, Dreaming = screensaver), app in front, its PlaybackState.
+# For the phone page and Home Assistant: reachable (1/0); helper (1 running, 0 not, n none wanted,
+# u waiting for "Allow USB debugging", - another computer holds ADB); boot time; check time; then if
+# watched: wakefulness (Awake, Asleep, Dreaming = screensaver), app in front, its PlaybackState.
 status() { echo "$2 $3 $4 $(date +%s) ${5:--} ${6:--} ${7:--}" > "$STATE/$1.status"; }
 # remote.py touches <ip>.wanted whenever someone asks for the status.
 watched() { [ -n "$(find "$STATE/$1.wanted" -mmin -2 2>/dev/null)" ]; }
@@ -42,11 +54,19 @@ READ_STATE='app=$(dumpsys activity activities | sed -n "s/.*mResumedActivity: Ac
   play=; [ -n "$app" ] && play=$(dumpsys media_session | grep -A 100 "Sessions Stack" | grep -A 100 "package=$app\$" | grep -m 1 -o "state=PlaybackState {state=[0-9]*" | grep -o "[0-9]*\$")
   echo wake=$(dumpsys power | sed -n "s/^ *mWakefulness=//p" | head -1) app=$app play=$play'
 field() { echo "$probe" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
-# A full check is due when the helper should run but doesn't, settings were saved, or every INTERVAL.
-# No rules (e.g. the minimal preset) means no helper is wanted.
+# The settings as lib.sh reads them for this device, printed by <bash code>.
+setting() { bash -c '. "$0/lib.sh" "$1" >/dev/null && eval "$2"' "$APP" "$dev" "$1" 2>/dev/null; }
+# What the status says about the helper: running, not running, or none wanted (no rules).
+helper_state() {
+  if [ -n "$pid" ]; then echo 1
+  elif [ -f "$STATE/$ip.rules" ] && [ ! -s "$STATE/$ip.rules" ]; then echo n
+  else echo 0; fi
+}
+# A full check is due when the helper should run but doesn't, settings were saved, an update was asked
+# for, or every INTERVAL. No rules (e.g. the minimal preset) means no helper is wanted.
 due() {
   { [ -z "$pid" ] && [ -s "$STATE/$ip.rules" ] && ! recent "$STATE/$ip.refused"; } ||
-    [ -f "$STATE/$ip.apply" ] ||
+    [ -f "$STATE/$ip.apply" ] || [ -f "$STATE/$ip.update" ] ||
     [ $(( $(date +%s) - $(cat "$STATE/$ip.full" 2>/dev/null || echo 0) )) -ge "$INTERVAL" ]
 }
 
@@ -59,8 +79,8 @@ check() { # <ip> <ip:port>
   case "$state" in
     device) rm -f "$STATE/$ip.unauthorized" ;;
     *unauthorized*)
-      [ -f "$STATE/$ip.unauthorized" ] || log "$ip: waiting for 'Allow USB debugging' on the screen (tick 'Always allow')"
-      touch "$STATE/$ip.unauthorized"; status "$ip" 1 - -; return ;;
+      [ -f "$STATE/$ip.unauthorized" ] || notify "$ip: waiting for 'Allow USB debugging' on the screen (tick 'Always allow')"
+      touch "$STATE/$ip.unauthorized"; status "$ip" 1 u -; return ;;
     *) status "$ip" 1 - -; return ;;  # e.g. a desktop holds the device's one ADB slot
   esac
 
@@ -70,7 +90,7 @@ check() { # <ip> <ip:port>
   boot=$(field boot); up=$(field up); pid=$(field pid)
   [ -n "$boot" ] && [ -n "$up" ] || return
   booted=$(( $(date +%s) - up ))
-  status "$ip" 1 "$([ -n "$pid" ] && echo 1 || echo 0)" "$booted" "$(field wake)" "$(field app)" "$(field play)"
+  status "$ip" 1 "$(helper_state)" "$booted" "$(field wake)" "$(field app)" "$(field play)"
   if [ "$boot" != "$(cat "$STATE/$ip.boot" 2>/dev/null)" ]; then
     [ -f "$STATE/$ip.boot" ] && log "$ip: rebooted ${up}s ago"
     echo "$boot" > "$STATE/$ip.boot"
@@ -78,21 +98,35 @@ check() { # <ip> <ip:port>
   fi
   [ "$(field done)" = 1 ] || return  # still booting
   due || return
-  rm -f "$STATE/$ip.apply"
+  if [ -f "$STATE/$ip.apply" ]; then
+    # Saved settings: try again what failed. "Apply again" (the file says all): forget what was applied.
+    rm -f "$STATE/$ip.appsfail"
+    if [ "$(cat "$STATE/$ip.apply")" = all ]; then
+      rm -f "$STATE/$ip.apps" "$STATE/$ip.timing" "$STATE/$ip.media"
+      adb -s "$dev" shell rm -f "$DIR/firetv-reclaim.screensaver" >/dev/null 2>&1
+    fi
+    rm -f "$STATE/$ip.apply"
+  fi
   date +%s > "$STATE/$ip.full"
   full
 }
 
-full() { # uses check's ip, dev and booted
-  if [ "$SETUP" = 1 ] && [ "$(adb -s "$dev" shell "[ -f $DIR/firetv-reclaim.setup ] && echo yes" | tr -d '\r')" != yes ]; then
-    recent "$STATE/$ip.setupfail" && return
-    log "$ip: not set up yet, running setup.sh"
-    if "$APP/setup.sh" "$dev" 2>&1 | sed "s/^/$ip: /"; then
-      rm -f "$STATE/$ip.setupfail"; log "$ip: setup done"
-    else
-      date +%s > "$STATE/$ip.setupfail"; log "$ip: setup failed, retrying in ${RETRY_REFUSED}s"
-    fi
-    return
+full() { # uses check's ip, dev, pid and booted
+  if [ "$SETUP" = 1 ]; then
+    marker=$(adb -s "$dev" shell "[ -f $DIR/firetv-reclaim.setup ] && echo yes || echo no" 2>/dev/null | tr -d '\r')
+    case "$marker" in
+      yes) ;;
+      no)
+        recent "$STATE/$ip.setupfail" && return
+        log "$ip: not set up yet, running setup.sh"
+        if "$APP/setup.sh" "$dev" 2>&1 | sed "s/^/$ip: /"; then
+          rm -f "$STATE/$ip.setupfail"; log "$ip: setup done"
+        else
+          date +%s > "$STATE/$ip.setupfail"; notify "$ip: setup failed, retrying in ${RETRY_REFUSED}s"
+        fi
+        return ;;
+      *) return ;;  # ADB didn't answer; next time
+    esac
   fi
 
   # Media: sync when the files for this device change (and once after the container starts).
@@ -103,29 +137,54 @@ full() { # uses check's ip, dev and booted
     fi
   fi
 
-  # Apps: install and uninstall when APPS or REMOVE change (and once after the container starts).
-  sum=$(bash -c '. "$0/lib.sh" "$1" && echo "$APPS|$REMOVE"' "$APP" "$dev" 2>/dev/null | md5sum | cut -c1-32)
-  if [ "$sum" != "$(cat "$STATE/$ip.apps" 2>/dev/null)" ]; then
-    "$APP/apps.sh" "$dev" 2>&1 | while read -r line; do log "$ip: $line"; done && echo "$sum" > "$STATE/$ip.apps"
+  # Apps: an update when asked for; installs and uninstalls when APPS or REMOVE change (and once after
+  # the container starts). A failed install or download is tried again after RETRY_REFUSED, or when
+  # settings are saved.
+  if [ -f "$STATE/$ip.update" ]; then
+    rm -f "$STATE/$ip.update"
+    log "$ip: updating apps"
+    "$APP/apps.sh" "$dev" update 2>&1 | while read -r line; do log "$ip: $line"; done
+  fi
+  sum=$(setting 'echo "$APPS|$REMOVE"' | md5sum | cut -c1-32)
+  if [ "$sum" != "$(cat "$STATE/$ip.apps" 2>/dev/null)" ] && ! recent "$STATE/$ip.appsfail"; then
+    if "$APP/apps.sh" "$dev" 2>&1 | while read -r line; do log "$ip: $line"; done; then
+      echo "$sum" > "$STATE/$ip.apps"
+    else
+      date +%s > "$STATE/$ip.appsfail"; notify "$ip: not every app could be installed, trying again in ${RETRY_REFUSED}s"
+    fi
   fi
 
-  # Screensaver timing, if Aerial Views is managed: set when it changes (and once after the container starts).
-  sum=$(bash -c '. "$0/lib.sh" "$1" && case " $APPS " in *" aerialviews "*) echo "$SCREENSAVER_START_MIN $SCREENSAVER_RUN_SEC" ;; esac' "$APP" "$dev" 2>/dev/null)
+  # Screensaver, if Aerial Views is managed. Timing: set when it changes (and once after the container
+  # starts). Sources and quality: applied when they change; the device keeps a note of what it got
+  # (screensaver.sh writes it), so a container restart doesn't open the app on screen again.
+  sum=$(setting 'case " $APPS " in *" aerialviews "*) echo "$SCREENSAVER_START_MIN $SCREENSAVER_RUN_SEC" ;; esac')
   if [ -n "$sum" ] && [ "$sum" != "$(cat "$STATE/$ip.timing" 2>/dev/null)" ]; then
     "$APP/screensaver.sh" "$dev" timing 2>&1 | while read -r line; do log "$line"; done && echo "$sum" > "$STATE/$ip.timing"
   fi
+  if [ -n "$sum" ] && ! recent "$STATE/$ip.appsfail"; then
+    want=$(setting 'echo "$SCREENSAVER_QUALITY $SCREENSAVER_SOURCES"' | md5sum | cut -c1-32)
+    if [ "$want" != "$(remote_cat "$dev" "$DIR/firetv-reclaim.screensaver")" ]; then
+      "$APP/screensaver.sh" "$dev" apply 2>&1 | while read -r line; do log "$line"; done
+    fi
+  fi
 
-  # Rules from the settings; none (e.g. the minimal preset) means no helper.
+  # Rules from the settings; none (e.g. the minimal preset) means no helper, so one still running with
+  # old rules is stopped.
   rules="$STATE/$ip.rules"
-  "$APP/homeredirect/homeredirect.sh" "$dev" rules > "$rules" || { log "$ip: can't build rules, check the settings"; return; }
-  [ -s "$rules" ] || return
+  "$HR" "$dev" rules > "$rules" || { log "$ip: can't build rules, check the settings"; return; }
+  if [ ! -s "$rules" ]; then
+    if [ -n "$pid" ]; then
+      "$HR" "$dev" stop >/dev/null 2>&1 && log "$ip: no rules any more, stopped helper"
+      status "$ip" 1 n "$booted" "$(field wake)" "$(field app)" "$(field play)"
+    fi
+    return
+  fi
   if [ "$(md5 "$rules")" != "$(remote_md5 "$dev" "$DIR/homeredirect.conf")" ]; then
     adb -s "$dev" push "$rules" "$DIR/homeredirect.conf" >/dev/null 2>&1 && log "$ip: pushed new rules"
   fi
   if [ "$(md5 "$APP/homeredirect/homeredirect.dex")" != "$(remote_md5 "$dev" "$DIR/homeredirect.dex")" ]; then
     adb -s "$dev" push "$APP/homeredirect/homeredirect.dex" "$DIR/homeredirect.dex" >/dev/null 2>&1 && log "$ip: pushed new dex"
-    adb -s "$dev" shell 'pid=$(pidof homeredirect) && kill $pid
-      for p in $(pidof logcat); do grep -q "notify callbacks" /proc/$p/cmdline 2>/dev/null && kill $p; done' >/dev/null 2>&1
+    "$HR" "$dev" stop >/dev/null 2>&1
     rm -f "$STATE/$ip.refused"
     sleep 1
   fi
@@ -134,40 +193,49 @@ full() { # uses check's ip, dev and booted
 
   # A device whose framework doesn't match (e.g. a newer Fire OS) makes the helper exit; retry rarely.
   recent "$STATE/$ip.refused" && return
-  adb -s "$dev" shell "CLASSPATH=$DIR/homeredirect.dex nohup app_process /system/bin --nice-name=homeredirect \
-    HomeRedirect $DIR/homeredirect.conf > $DIR/homeredirect.log 2>&1 &"
-  sleep 3
+  "$HR" "$dev" start >/dev/null 2>&1
+  sleep 1
   if running "$dev"; then
     rm -f "$STATE/$ip.refused"
     status "$ip" 1 1 "$booted" "$(field wake)" "$(field app)" "$(field play)"
     log "$ip: started helper, $(( $(date +%s) - booted ))s after boot"
   else
     date +%s > "$STATE/$ip.refused"
-    log "$ip: helper exited, retrying in ${RETRY_REFUSED}s: $(adb -s "$dev" shell tail -1 $DIR/homeredirect.log 2>/dev/null)"
+    notify "$ip: helper exited, retrying in ${RETRY_REFUSED}s: $(remote_cat "$dev" "$DIR/homeredirect.log" | tail -1)"
   fi
 }
 
+# One device: a quick check every FAST seconds. The phone page takes the same lock, so a disconnect
+# here never cuts off one of its commands.
+watch() { # <ip> <ip:port>
+  while true; do
+    (
+      flock 9
+      check "$1" "$2"
+      # Fire OS accepts one ADB client at a time; let go so a desktop can connect between checks.
+      adb disconnect "$2" >/dev/null 2>&1
+    ) 9> "$STATE/$1.lock"
+    sleep "$FAST"
+  done
+}
+
 # As PID 1 in a container, exit on docker stop instead of waiting to be killed.
-trap 'adb kill-server >/dev/null 2>&1; exit 0' TERM INT
+pids=
+trap 'kill $pids >/dev/null 2>&1; adb kill-server >/dev/null 2>&1; exit 0' TERM INT
 adb start-server >/dev/null 2>&1
 log "watching: ${DEVICES:?set DEVICES to the Fire TV IPs}"
 # Optional phone keyboard, a web page that types into the TVs (watchdog/remote.py).
 if [ -n "${REMOTE_PORT:-}" ]; then
   python3 "$APP/watchdog/remote.py" &
+  pids="$pids $!"
   if [ -n "${REMOTE_PASSWORD:-}" ]; then log "phone keyboard on port $REMOTE_PORT"
   else log "phone keyboard on port $REMOTE_PORT, without a password: anyone who can reach it can use it"; fi
 fi
-while true; do
-  for d in $DEVICES; do
-    case "$d" in *:*) ip="${d%%:*}"; dev="$d" ;; *) ip="$d"; dev="$d:5555" ;; esac
-    # The phone page takes the same lock, so a disconnect here never cuts off one of its commands.
-    (
-      flock 9
-      check "$ip" "$dev"
-      # Fire OS accepts one ADB client at a time; let go so a desktop can connect between checks.
-      adb disconnect "$dev" >/dev/null 2>&1
-    ) 9> "$STATE/$ip.lock"
-  done
-  sleep "$FAST" &
-  wait $!
+# Each device gets its own loop, so a slow full check (a setup, a big media copy) on one device
+# doesn't hold up the others' quick checks.
+for d in $DEVICES; do
+  case "$d" in *:*) ip="${d%%:*}"; dev="$d" ;; *) ip="$d"; dev="$d:5555" ;; esac
+  watch "$ip" "$dev" &
+  pids="$pids $!"
 done
+wait

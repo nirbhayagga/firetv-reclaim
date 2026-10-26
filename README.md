@@ -10,6 +10,8 @@ Take back an Amazon Fire TV device (a Fire TV Edition TV or a Fire TV Stick) ove
 
 Set a device up once from a computer with `setup.sh`, or let a Docker container on a homelab set up new devices and keep them running.
 
+This project isn't affiliated with Amazon. It changes system settings and disables system packages over ADB; everything is reversible, but use it at your own risk.
+
 What setup does to a device:
 
 - **Backup:** saves the package list, `getprop` and every Fire OS setting before changing anything, and the APKs of any app it uninstalls.
@@ -83,14 +85,14 @@ The `guest` preset installs everything from GitHub, so the device works signed o
   - players: `justplayer`, `mpv`, `nova`
   - tools: `tvbro` (browser), `materialfiles` (SMB, SFTP and WebDAV shares), `localsend` (files from a phone or computer), `airplay` (plays videos sent from an iPhone; no screen mirroring)
   - game streaming: `moonlight`, `artemis` (for the Apollo host)
-  - Fire OS 7 and newer only: `tailscale`, `keymapper`
+  - Android 8 and newer (Fire OS 7+): `tailscale`, `keymapper`; older devices skip them
 - **From the project's own server**, checked against its `.sha256` file: `kodi`, `vlc`
 - **Appstore only:** `youtube`, `netflix`, `disneyplus`, `max`, `appletv`, `starz`, `peacock`, `plex`, `emby`, `spotify`, `twitch`, `downloader`
 - **Built in:** `primevideo`
 
 Amazon has no download API and Appstore APKs can't be redistributed, so for apps in `APPSTORE` setup opens the app's Appstore page and waits for you to press Get. That needs an Amazon account on the device.
 
-To add an app, add a line to `apps.conf` with its name, package and source, and optionally the permissions to grant it after installing (e.g. `READ_EXTERNAL_STORAGE`). A few apps have notes there, e.g. LocalSend has open issues with remote use on Fire TV.
+To add an app, add a line to `apps.conf` with its name, package and source, then any options: `grant=` lists permissions to grant after installing (e.g. `grant=READ_EXTERNAL_STORAGE`), and `sdk=` is the lowest Android API level it installs on, so older devices skip it instead of failing. A few apps have notes there, e.g. LocalSend has open issues with remote use on Fire TV.
 
 ## Set up a device
 
@@ -110,7 +112,7 @@ It leaves `/data/local/tmp/firetv-reclaim.setup` on the device, which tells the 
 
 ### With the script (one-off, from a computer)
 
-Needs Linux with `curl`, `unzip` and `python3`. `adb` is downloaded into `tools/` automatically.
+Needs Linux with `curl`, `unzip` and `python3`. An `adb` on the PATH is used; without one, Google's platform-tools are downloaded into `tools/`.
 
 ```sh
 ./setup.sh 192.168.1.50
@@ -122,15 +124,16 @@ The helper stops when the device reboots or loses power. These TVs also reboot b
 
 ### With Docker (homelab)
 
-One container looks after any number of devices in `DEVICES`. Every 10 seconds (`FAST`) it checks that each device is up and running the helper, and starts the helper again after a reboot or power cut. Every minute (`INTERVAL`), right after a reboot, and when settings change, it also:
+One container looks after any number of devices in `DEVICES`, each in its own loop, so a long job on one (a setup, a big media copy) doesn't delay the others. Every 10 seconds (`FAST`) it checks that each device is up and running the helper, and starts the helper again after a reboot or power cut. Every minute (`INTERVAL`), right after a reboot, and when settings change, it also:
 
 - runs the full setup if the device hasn't been set up (set `SETUP: "0"` to turn this off)
 - installs and uninstalls apps when `APPS` or `REMOVE` change; removed apps are saved and come back if you take them out of `REMOVE`
-- sets the screensaver timing when `SCREENSAVER_START_MIN` or `SCREENSAVER_RUN_SEC` change (with Aerial Views in `APPS`)
-- pushes changed rules, which the helper picks up live, and new helper builds
+- installs newer releases of the apps when you press Update apps on the phone page
+- sets the screensaver timing when `SCREENSAVER_START_MIN` or `SCREENSAVER_RUN_SEC` change, and imports Aerial Views' settings again when `SCREENSAVER_SOURCES` or `SCREENSAVER_QUALITY` change (with Aerial Views in `APPS`)
+- pushes changed rules, which the helper picks up live, and new helper builds; stops the helper on a device whose rules are taken away (e.g. switched to the `minimal` preset)
 - copies your media when the `media/` folder changes
 
-With `REMOTE_PORT` set, it also serves a phone remote page (see Phone remote).
+With `REMOTE_PORT` set, it also serves a phone remote page (see Phone remote). With `NOTIFY_URL` set, it posts a line to that address when a device needs you: setup failed, the helper refused to run, or the device is waiting for "Allow USB debugging". An [ntfy](https://ntfy.sh) topic or a Home Assistant webhook works. `GITHUB_TOKEN` raises GitHub's API rate limit for app downloads, which is 60 requests an hour without one.
 
 The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source. Copy `watchdog/docker-compose.yml` to the homelab, set `DEVICES`, then:
 
@@ -149,12 +152,12 @@ Folders next to the compose file:
 | `data/` | backups and logs from setup, downloaded apps |
 
 - **One ADB client at a time:** Fire OS accepts only one ADB client per device. The watchdog disconnects after each check, and the scripts disconnect when they finish. If a desktop session is connected, the watchdog skips that device until it disconnects.
-- **Unsupported devices:** if the helper refuses to run on a device, e.g. an unported Fire OS version, the watchdog logs why and retries hourly instead of every minute. A failed setup is also retried hourly.
+- **Unsupported devices:** if the helper refuses to run on a device, e.g. an unported Fire OS version, the watchdog logs why and retries hourly instead of every minute. A failed setup or app install is also retried hourly, or as soon as you save settings.
 - **Building from source:** with a clone of the repo, switch the compose file to its `build:` line, or run `docker build -f watchdog/Dockerfile .` from the repo root.
 
 ### Phone remote
 
-Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set (the compose file uses `8080`), open `http://<homelab>:8080` on a phone, pick the device, select a text box on the TV, and type on the phone. You don't need Amazon's Fire TV app. The page also has Delete, Clear field, Enter, a D-pad, Back, Home, Play/Pause, and a grid of the device's apps and HDMI inputs to open.
+Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set (the compose file uses `8080`), open `http://<homelab>:8080` on a phone, pick the device, select a text box on the TV, and type on the phone. You don't need Amazon's Fire TV app. The page also has Delete, Clear field, Enter, a D-pad, Back, Home, Play/Pause, volume, Mute, Sleep and Wake, and a grid of the device's apps and HDMI inputs to open.
 
 - **Pairing:** press Pair, and the TV shows a 4-digit PIN to type on the page. The page then uses Amazon's own remote API, the one the Fire TV app uses, which runs on the TV and talks to the container directly on your network. Once paired:
   - any text works, accented letters and emoji included
@@ -164,14 +167,14 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
 - **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
 - **PIN screen:** pairing needs Amazon's PIN screen app, which older versions of this debloat disabled. The page turns it back on when you press Pair, and so does the debloat.
 - **Stuck API:** Amazon's API server sometimes stops answering until it's restarted. The page restarts it over ADB and tries again, which takes about 10 seconds.
-- **Settings:** the Settings section shows whether the helper is running and when the TV last booted, and changes what the Home button and the app, Alexa and Live TV buttons open, which catalog apps are installed or removed, and when the screensaver starts and the TV sleeps. Saving writes the device's `firetv-<ip>.conf`, and the watchdog applies it within seconds, or when the TV is next on. Apply again re-applies everything now.
+- **Settings:** the Settings section shows whether the helper is running (or that the TV is waiting for you to allow USB debugging, or that another computer has its ADB connection) and when the TV last booted, and changes what the Home button and the app, Alexa and Live TV buttons open, which catalog apps are installed or removed, and when the screensaver starts and the TV sleeps. Saving writes the device's `firetv-<ip>.conf`, and the watchdog applies it within seconds, or when the TV is next on. Apply again does everything over: apps, screensaver settings, media, rules. Update apps installs newer releases of the apps that came from GitHub, Kodi or VideoLAN.
 - **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key; otherwise it sends a normal Enter.
 - **As an app:** the page can be installed on a phone's home screen and opens without the browser bars. Chrome on Android installs it only from an HTTPS address, e.g. through your reverse proxy with a certificate; from plain `http://`, Add to Home screen makes a shortcut that opens a normal browser tab. On an iPhone, use Share > Add to Home Screen.
 - **What it can do:** type, press the keys listed above and open apps, the same as someone holding the remote, and change the settings above. It can't run commands on the TVs; text is quoted, keys come from a fixed list, and app names and settings are checked against the catalog.
 - **Access:** set `REMOTE_PASSWORD`; the browser asks for it once, with any user name. Without one, anyone who can reach the port can use the page, so keep it on your LAN or behind your reverse proxy's login. The password goes over plain HTTP, so it guards against people on your network, not against someone watching the traffic. Remove `REMOTE_PORT` to turn the page off.
 - **Other websites:** the page only takes JSON from its own address, so a website someone opens on your network can't send keys through it.
 
-The page's requests work from scripts too, e.g. Home Assistant's `rest_command`. `device` is an entry of `DEVICES` with its port; keys are `up`, `down`, `left`, `right`, `ok`, `back`, `home`, `playpause`, `enter`, `backspace` and `clear`; `id` is a package or `<package>/<activity>`.
+The page's requests work from scripts too, e.g. Home Assistant's `rest_command`. `device` is an entry of `DEVICES` with its port; keys are `up`, `down`, `left`, `right`, `ok`, `back`, `home`, `playpause`, `enter`, `backspace`, `clear`, `volup`, `voldown`, `mute`, `sleep` and `wake`; `id` is a package or `<package>/<activity>`.
 
 ```yaml
 rest_command:
@@ -202,9 +205,9 @@ Then, e.g., `rest_command.firetv_launch` with `device: "192.168.1.50:5555"` and 
 
 Settings have requests of their own:
 
-- `/settings` returns a device's settings, its status and the choices (`"choices": false` skips reading the TV's apps). The status says whether the TV is reachable and running the helper, and when it booted. For two minutes after each request, the watchdog also reads whether the screen is on (or showing the screensaver), the app in front and whether it's playing, so whoever is asking gets those too.
+- `/settings` returns a device's settings, its status and the choices (`"choices": false` skips reading the TV's apps). The status says whether the TV is reachable (`reachable`), whether ADB can be used (`adb`: `ok`, `unauthorized` while the TV waits for "Allow USB debugging", `busy` while another computer holds the connection), whether the helper runs (`helper`) or isn't wanted at all (`helper_wanted` is false when the device has no rules), and when it booted. For two minutes after each request, the watchdog also reads whether the screen is on (or showing the screensaver), the app in front and whether it's playing, so whoever is asking gets those too.
 - `/settings/save` takes any of `home_app`, `buttons`, `apps`, `remove`, `screensaver_start_min` and `screensaver_run_sec`.
-- `/settings/apply` applies everything again.
+- `/settings/apply` applies everything again; `/settings/update` installs newer app releases.
 
 The [ha-firetv-local](https://github.com/nirbhayagga/ha-firetv-local) integration for Home Assistant uses them: give it the watchdog's address in its options, and the settings show up as selects, switches and a button next to the TV's media player.
 
@@ -241,7 +244,7 @@ For a library too big for the device, add a Samba, WebDAV or Immich source in Ae
 | Alexa | `SEARCH` | stock |
 | Live TV | `LIVE_TV` | stock (Amazon's guide) |
 
-A target is an app name from `apps.conf`, a package, `<package>/<activity>`, or a key, e.g. `key:TV_INPUT_HDMI_1`. Projectivy also has an Inputs row for the HDMI ports.
+A target is an app name from `apps.conf`, a package, `<package>/<activity>`, or a key, e.g. `key:TV_INPUT_HDMI_1`. Projectivy also has an Inputs row for the HDMI ports. A button whose app isn't installed opens that app's Appstore page instead, so the defaults above work on a signed-in device once you press Get for Disney+ and YouTube, or install Jellyfin by adding it to `APPS`.
 
 Any button the debug log names can be mapped, not just the app buttons. For example, `SEARCH=key:TV_INPUT_HDMI_1 LIVE_TV=key:TV_INPUT_HDMI_2` turns the Alexa and Live TV buttons into input buttons. A button that opens an app screen, such as Live TV's guide, has that screen replaced before it shows. The Alexa button only shows an overlay, so its target opens when you let go of it, and the overlay may flash first.
 
@@ -284,8 +287,8 @@ Safety:
 ## Undo
 
 ```sh
-./firetv-debloat.sh restore <ip>          # re-enables everything, reinstalls saved APKs, resets animations
-./screensaver.sh <ip> restore             # Amazon's screensaver and Fire OS timing
+./firetv-debloat.sh <ip> restore          # re-enables everything, reinstalls saved APKs, resets animations
+./screensaver.sh <ip> restore             # the screensaver and timing from the backup (Amazon's defaults without one)
 homeredirect/homeredirect.sh <ip> stop    # also stop the watchdog if it runs
 ```
 
@@ -307,7 +310,7 @@ Add them to the blocker as lists of your own (AdGuard Home: Filters > DNS blockl
 - The Alexa core (`com.amazon.vizzini`) is a persistent system app, so Fire OS re-enables it at every boot.
 - The main update service is protected. It's blocked from running in the background, but an update could still arrive. If one undoes anything, run setup again.
 - Amazon's launcher still runs in the background; it just never shows.
-- If Fire OS switches the screensaver back to Amazon's, e.g. after you change it in Settings, run `./screensaver.sh <ip> apply`.
+- If Fire OS switches the screensaver back to Amazon's, e.g. after you change it in Settings, run `./screensaver.sh <ip> apply`, or press Apply again on the phone page.
 - The backup covers settings, package states and the APKs of removed apps, which is everything setup changes. App data and logins can't be backed up without root.
 
 ## Files
@@ -326,7 +329,11 @@ Add them to the blocker as lists of your own (AdGuard Home: Filters > DNS blockl
 | `homeredirect/` | helper and display probe source, build script, extra rules, control script |
 | `watchdog/` | homelab container (Dockerfile, compose file, loop script, phone remote) |
 | `dns/` | domain block lists for a DNS blocker |
-| `.github/` | image build and release workflows, Dependabot config |
+| `.github/` | CI (script checks, dex matches its source), image build and release workflows, Dependabot config |
+
+## Releasing
+
+Tag a commit `v<version>` after adding that version's section to `CHANGELOG.md`: the release workflow publishes a GitHub release with those notes, and the image workflow pushes `ghcr.io/nirbhayagga/firetv-reclaim:<version>`. A package first pushed from a private repo stays private on ghcr.io; make it public in the package's settings after the first push, or `docker compose pull` fails with "denied".
 
 ## License
 

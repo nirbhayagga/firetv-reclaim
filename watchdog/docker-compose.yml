@@ -12,6 +12,8 @@ services:
       SETUP: "1"                             # run the full setup on devices that haven't had it; 0 = only keep them running
       REMOTE_PORT: "8080"                    # phone keyboard page at http://<homelab>:8080; remove to turn it off
       REMOTE_PASSWORD: ""                    # set one: the browser asks once (any user name)
+      # NOTIFY_URL: "https://ntfy.sh/your-topic"   # gets a POST when a device needs you (setup failed, helper refused, waiting for "Allow USB debugging"); a Home Assistant webhook works too
+      # GITHUB_TOKEN: ""                     # raises GitHub's API rate limit for app downloads (60 an hour without)
     ports:
       - "8080:8080"   # keep it on the LAN, or behind your proxy's login: anyone who opens it can type on the TVs
     volumes:

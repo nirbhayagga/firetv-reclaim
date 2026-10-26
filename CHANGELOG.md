@@ -9,6 +9,7 @@ First release.
 - HomeRedirect opens your launcher instead of Amazon's home, with no flash of the Amazon screen, and remaps the remote's app, Alexa and Live TV buttons to apps, HDMI inputs or keys.
 - Aerial Views as the screensaver, at the best quality the screen supports, with your own videos and photos, and a set time before it starts and before the TV sleeps.
 - A Docker watchdog for a homelab sets up new devices, restarts HomeRedirect after reboots, keeps apps and settings in sync, and reports each TV's screen, app in front and playback.
-- A phone remote page, installable as an app: typing, keys, opening apps and the settings above. Its JSON API is what the Home Assistant integration [ha-firetv-local](https://github.com/nirbhayagga/ha-firetv-local) uses.
+- A phone remote page, installable as an app: typing, keys (D-pad, volume, mute, sleep, wake), opening apps, the settings above, Apply again and Update apps. Its JSON API is what the Home Assistant integration [ha-firetv-local](https://github.com/nirbhayagga/ha-firetv-local) uses.
+- Notifications through `NOTIFY_URL` (ntfy, a Home Assistant webhook) when a device needs attention.
 - `firetv-debloat.sh restore` and the backups undo everything.
 - Tested on a Toshiba Fire TV Edition TV (Fire OS 6.7.1.1).

@@ -46,13 +46,17 @@ public final class HomeRedirect extends IActivityController.Stub {
     private static final File OFF_SWITCH = new File("/data/local/tmp/homeredirect.off");
     private static final long DEBOUNCE_MS = 800;
     private static final long BROKEN_RULE_PASS_MS = 60_000;
-    // A remote app button counts for starts within this long after its press.
+    // A remote button counts for starts within this long after its press.
     private static final long KEY_WINDOW_MS = 1500;
     // The press is logged a few ms before Fire OS starts the activity; allow the log reader to catch up.
     private static final long KEY_GRACE_MS = 40;
-    // com.amazon.tv.devicecontrol logs every remote button; one ACTION_DOWN line per press is enough.
-    private static final String KEY_LOG_REGEX = "notify callbacks: KeyEvent . action=ACTION_DOWN, keyCode=KEYCODE_APP_";
-    private static final Pattern KEY_LOG = Pattern.compile("keyCode=KEYCODE_(APP_\\d+).*downTime=(\\d+)");
+    // Fire OS starts a button's activity right as it's released; a press nothing started by this long
+    // after its release (e.g. the Alexa button, which only opens an overlay) runs its rule directly.
+    private static final long KEY_UP_WAIT_MS = 300;
+    // com.amazon.tv.devicecontrol logs every remote button press and release (real presses only).
+    private static final String KEY_LOG_MARK = "notify callbacks: KeyEvent";
+    private static final String KEY_LOG_REGEX = KEY_LOG_MARK + " . action=ACTION_(DOWN|UP), keyCode=KEYCODE_";
+    private static final Pattern KEY_LOG = Pattern.compile("action=ACTION_(DOWN|UP), keyCode=KEYCODE_(\\w+).*downTime=(\\d+)");
     private static final String[] EXPECTED_METHODS = {
         "activityResuming/1", "activityStarting/2", "appCrashed/6",
         "appEarlyNotResponding/3", "appNotResponding/3", "systemNotResponding/1",
@@ -107,7 +111,7 @@ public final class HomeRedirect extends IActivityController.Stub {
     private volatile List<Rule> rules = new ArrayList<>();
     private long confModified = -1;
 
-    // Last remote app button seen in the log, consumed by the first start that follows it.
+    // Last remote button seen in the log, consumed by the first start that follows it.
     private final Object keyLock = new Object();
     private String pressedKey;
     private long pressedAt;
@@ -202,6 +206,25 @@ public final class HomeRedirect extends IActivityController.Stub {
         return false;
     }
 
+    private Rule keyRule(String key) {
+        for (Rule r : rules) {
+            if (key.equals(r.key)) return r;
+        }
+        return null;
+    }
+
+    /** Runs a button's rule when the press started nothing that activityStarting could replace. */
+    private void keyReleased(Rule r, long downTime) {
+        synchronized (keyLock) {
+            // A start took the press (pressedKey cleared), or a newer press replaced it.
+            if (pressedKey == null || downTime != pressedDownTime) return;
+            pressedKey = null;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (OFF_SWITCH.exists() || now < r.brokenUntil) return;
+        launch(r, now);
+    }
+
     /** Returns the button pressed just before this start, waiting briefly for the log if asked to. */
     private String takePressedKey(boolean waitForLog) {
         long deadline = SystemClock.uptimeMillis() + (waitForLog ? KEY_GRACE_MS : 0);
@@ -233,7 +256,7 @@ public final class HomeRedirect extends IActivityController.Stub {
             try {
                 String stat = readFile(new File(dir, "stat"));
                 String ppid = stat.substring(stat.lastIndexOf(')') + 2).split(" ")[1];
-                if (ppid.equals("1") && readFile(new File(dir, "cmdline")).contains(KEY_LOG_REGEX)) {
+                if (ppid.equals("1") && readFile(new File(dir, "cmdline")).contains(KEY_LOG_MARK)) {
                     android.os.Process.killProcess(Integer.parseInt(dir.getName()));
                     killed++;
                 }
@@ -256,7 +279,7 @@ public final class HomeRedirect extends IActivityController.Stub {
         }
     }
 
-    /** Follows the log for remote app-button presses. */
+    /** Follows the log for remote button presses and releases. */
     private void watchKeys() {
         while (true) {
             Process p = null;
@@ -271,15 +294,21 @@ public final class HomeRedirect extends IActivityController.Stub {
                     if (SystemClock.uptimeMillis() - startedAt < 500) continue;
                     Matcher m = KEY_LOG.matcher(line);
                     if (!m.find()) continue;
-                    long downTime = Long.parseLong(m.group(2));
+                    String key = m.group(2);
+                    long downTime = Long.parseLong(m.group(3));
+                    if (m.group(1).equals("UP")) {
+                        Rule r = keyRule(key);
+                        if (r != null) launcher.postDelayed(new KeyUp(this, r, downTime), KEY_UP_WAIT_MS);
+                        continue;
+                    }
                     synchronized (keyLock) {
-                        if (downTime == pressedDownTime) continue;
+                        if (downTime == pressedDownTime) continue; // held down: repeats keep the downTime
                         pressedDownTime = downTime;
-                        pressedKey = m.group(1);
+                        pressedKey = key;
                         pressedAt = SystemClock.uptimeMillis();
                         keyLock.notifyAll();
                     }
-                    if (verbose) log("button " + m.group(1));
+                    if (verbose) log("button " + key);
                 }
             } catch (Exception e) {
                 log("key watcher: " + e);
@@ -317,6 +346,23 @@ public final class HomeRedirect extends IActivityController.Stub {
                 rule.brokenUntil = SystemClock.uptimeMillis() + BROKEN_RULE_PASS_MS;
                 log("start failed, letting '" + rule.when + "' through for 60s");
             }
+        }
+    }
+
+    private static final class KeyUp implements Runnable {
+        private final HomeRedirect owner;
+        private final Rule rule;
+        private final long downTime;
+
+        KeyUp(HomeRedirect owner, Rule rule, long downTime) {
+            this.owner = owner;
+            this.rule = rule;
+            this.downTime = downTime;
+        }
+
+        @Override
+        public void run() {
+            owner.keyReleased(rule, downTime);
         }
     }
 

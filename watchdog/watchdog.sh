@@ -65,7 +65,7 @@ check() { # <ip> <ip:port>
   if [ "$(md5 "$APP/homeredirect/homeredirect.dex")" != "$(remote_md5 "$dev" "$DIR/homeredirect.dex")" ]; then
     adb -s "$dev" push "$APP/homeredirect/homeredirect.dex" "$DIR/homeredirect.dex" >/dev/null 2>&1 && log "$ip: pushed new dex"
     adb -s "$dev" shell 'pid=$(pidof homeredirect) && kill $pid
-      for p in $(pidof logcat); do grep -q KEYCODE_APP_ /proc/$p/cmdline 2>/dev/null && kill $p; done' >/dev/null 2>&1
+      for p in $(pidof logcat); do grep -q "notify callbacks" /proc/$p/cmdline 2>/dev/null && kill $p; done' >/dev/null 2>&1
     rm -f "$STATE/$ip.refused"
     sleep 1
   fi

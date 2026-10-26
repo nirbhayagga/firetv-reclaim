@@ -2,33 +2,57 @@
 
 Usage: python3 -I fetch_apks.py <out-dir> <abi> <app> [app ...]   (abi from `getprop ro.product.cpu.abi`)
 GitHub apps are checked against the digest GitHub publishes for each release asset, Kodi and VLC
-against the .sha256 file on their download server. Prints the path of each verified APK, one per line. Already-downloaded
-files that still match are reused.
+against the .sha256 file on their download server. Prints the path of each verified APK, one per line.
+Already-downloaded files that still match are reused; an app's older download is deleted when a
+newer one replaces it. GITHUB_TOKEN, if set, raises GitHub's API rate limit (60 requests an hour without).
 """
 import fnmatch
 import hashlib
 import json
+import os
 import re
+import shutil
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 CATALOG = Path(__file__).with_name("apps.conf")
 KODI_DIRS = {"armeabi-v7a": "arm", "arm64-v8a": "arm64-v8a"}
 VLC_DIR = "https://download.videolan.org/pub/videolan/vlc-android/last/"
+GITHUB_API = "https://api.github.com/"
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+INDEX = ".index.json"  # {app name: file name} of what's in the out dir, to prune old versions
 
 
 def catalog():
     apps = {}
     for line in CATALOG.read_text().splitlines():
         parts = line.split("#", 1)[0].split()
-        if len(parts) >= 3:  # name, package, source, and optionally permissions to grant
+        if len(parts) >= 3:  # name, package, source, then key=value options
             apps[parts[0]] = parts[2]
     return apps
 
 
 def get(url):
-    return urllib.request.urlopen(url, timeout=60)
+    req = urllib.request.Request(url, headers={"User-Agent": "firetv-reclaim"})
+    if url.startswith(GITHUB_API) and TOKEN:
+        req.add_header("Authorization", "Bearer " + TOKEN)
+    try:
+        return urllib.request.urlopen(req, timeout=60)
+    except urllib.error.HTTPError as e:
+        if url.startswith(GITHUB_API) and e.code in (403, 429) and e.headers.get("X-RateLimit-Remaining") == "0":
+            sys.exit("GitHub's API rate limit is used up; set GITHUB_TOKEN to raise it, or try again in an hour")
+        sys.exit(f"{url}: HTTP {e.code} {e.reason}")
+    except OSError as e:  # DNS, refused, timed out, TLS
+        sys.exit(f"{url}: {getattr(e, 'reason', None) or e}")
+
+
+def download(url, dest):
+    tmp = dest.with_name(dest.name + ".part")
+    with get(url) as res, open(tmp, "wb") as f:
+        shutil.copyfileobj(res, f)
+    tmp.replace(dest)
 
 
 def sha256(path):
@@ -43,7 +67,7 @@ def github(spec, abi):
     """Returns (file name, url, sha256) of the newest release asset matching the pattern."""
     repo, pattern = spec.split(":", 1)
     pattern = pattern.replace("{abi}", abi)
-    release = json.load(get(f"https://api.github.com/repos/{repo}/releases/latest"))
+    release = json.load(get(f"{GITHUB_API}repos/{repo}/releases/latest"))
     assets = sorted((a for a in release["assets"] if fnmatch.fnmatch(a["name"], pattern)), key=lambda a: a["name"])
     if not assets:
         sys.exit(f"{repo}: no asset matching {pattern} in {release['tag_name']}")
@@ -57,7 +81,7 @@ def github(spec, abi):
 def kodi(abi):
     if abi not in KODI_DIRS:
         sys.exit(f"kodi: no build for {abi}")
-    tag = json.load(get("https://api.github.com/repos/xbmc/xbmc/releases/latest"))["tag_name"]
+    tag = json.load(get(f"{GITHUB_API}repos/xbmc/xbmc/releases/latest"))["tag_name"]
     name = f"kodi-{tag}-{abi}.apk"
     url = f"https://mirrors.kodi.tv/releases/android/{KODI_DIRS[abi]}/{name}"
     expected = get(url + ".sha256").read().decode().split()[0]
@@ -91,14 +115,22 @@ def main():
         if not (apps[n].startswith("github:") or apps[n] in ("kodi", "vlc")):
             sys.exit(f"{n} comes from {apps[n]}, not a download; list it in APPSTORE instead")
     out.mkdir(parents=True, exist_ok=True)
+    try:
+        index = json.loads((out / INDEX).read_text())
+    except (OSError, ValueError):
+        index = {}
     for n in names:
         name, url, expected = source(apps[n], abi)
         dest = out / name
         if not (dest.exists() and sha256(dest) == expected):
-            urllib.request.urlretrieve(url, dest)
+            download(url, dest)
             if sha256(dest) != expected:
                 dest.unlink()
                 sys.exit(f"{n}: checksum mismatch for {name}")
+        if index.get(n) not in (None, name):  # a release with a new file name replaced the old one
+            (out / index[n]).unlink(missing_ok=True)
+        index[n] = name
+        (out / INDEX).write_text(json.dumps(index, indent=1))
         print(dest)
 
 

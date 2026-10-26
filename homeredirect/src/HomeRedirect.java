@@ -172,8 +172,11 @@ public final class HomeRedirect extends IActivityController.Stub {
         // Amazon's home also comes back without a start, e.g. when the last app task closes.
         if (selfStart.get() || !AMAZON_HOME.equals(pkg) || OFF_SWITCH.exists()) return true;
         long now = SystemClock.uptimeMillis();
-        for (Rule r : rules) {
-            if (r.isHome() && now >= r.brokenUntil) launch(r, now);
+        for (Rule r : rules) {  // first match wins, as in activityStarting
+            if (r.isHome() && now >= r.brokenUntil) {
+                launch(r, now);
+                break;
+            }
         }
         return true;
     }
@@ -378,8 +381,9 @@ public final class HomeRedirect extends IActivityController.Stub {
         }
         ComponentName c = launchActivity(target);
         if (c == null) {
-            log("no launcher activity in " + target + " (not installed?)");
-            return -1;
+            // Not installed: open its Appstore page, so the button does something (press Get) instead of nothing.
+            log("no launcher activity in " + target + " (not installed?), opening its Appstore page");
+            return start(new Intent(Intent.ACTION_VIEW, Uri.parse("amzn://apps/android?p=" + target)));
         }
         i.setComponent(c);
         return start(i);

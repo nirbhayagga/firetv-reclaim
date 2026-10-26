@@ -9,6 +9,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/../lib.sh" "${1:?usage: $0 <device-ip> deploy|start|stop|restart|status|log|debug|pause|resume|rules}"
 DIR=/data/local/tmp
+# Device-side: kill the key-watcher logcats (they carry the KEYCODE_APP_ log filter).
+KILL_WATCHERS='for p in $(pidof logcat); do grep -q KEYCODE_APP_ /proc/$p/cmdline 2>/dev/null && kill $p; done'
 
 # App names from apps.conf are turned into packages; everything else passes through.
 rules() {
@@ -32,7 +34,8 @@ start() { # [-v]
   sleep 2
   status
 }
-stop() { a shell "pid=\$(pidof homeredirect) && kill \$pid; true"; }
+# Also stops the helper's key-watcher logcat, which outlives it otherwise.
+stop() { a shell "pid=\$(pidof homeredirect) && kill \$pid; $KILL_WATCHERS; true"; }
 status() {
   local pid
   pid=$(run pidof homeredirect || true)

@@ -11,9 +11,12 @@ import android.view.InputEvent;
 import android.view.KeyEvent;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.FileReader;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
@@ -218,6 +221,39 @@ public final class HomeRedirect extends IActivityController.Stub {
         }
     }
 
+    /** Killing the helper leaves its logcat child running; stop the ones earlier runs left behind. */
+    private static void killStaleWatchers() {
+        File[] procs = new File("/proc").listFiles();
+        if (procs == null) return;
+        int killed = 0;
+        for (File dir : procs) {
+            if (!dir.getName().matches("\\d+")) continue;
+            try {
+                String stat = readFile(new File(dir, "stat"));
+                String ppid = stat.substring(stat.lastIndexOf(')') + 2).split(" ")[1];
+                if (ppid.equals("1") && readFile(new File(dir, "cmdline")).contains(KEY_LOG_REGEX)) {
+                    android.os.Process.killProcess(Integer.parseInt(dir.getName()));
+                    killed++;
+                }
+            } catch (Exception e) {
+                // gone already, or not ours to read
+            }
+        }
+        if (killed > 0) log("stopped " + killed + " key watcher(s) left by earlier runs");
+    }
+
+    private static String readFile(File f) throws IOException {
+        FileInputStream in = new FileInputStream(f);
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            return out.toString("UTF-8");
+        } finally {
+            in.close();
+        }
+    }
+
     /** Follows the log for remote app-button presses. */
     private void watchKeys() {
         while (true) {
@@ -409,6 +445,7 @@ public final class HomeRedirect extends IActivityController.Stub {
         Object am = Class.forName("android.app.ActivityManagerNative").getMethod("getDefault").invoke(null);
         final HomeRedirect controller = new HomeRedirect(new File(args[0]),
                 args.length > 1 && args[1].equals("-v"), new Handler(thread.getLooper()), am);
+        killStaleWatchers();
         Thread keys = new Thread(new KeyWatch(controller), "keys");
         keys.setDaemon(true);
         keys.start();

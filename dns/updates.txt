@@ -1,0 +1,8 @@
+! Fire OS system updates. Optional: blocking these also blocks security fixes, and an update that
+! was already downloaded still installs at the next reboot. App updates from the Appstore are not
+! affected. Adblock syntax (AdGuard Home, Pi-hole v6). Sources: AFTVnews, dumbtv, Perflyst.
+||softwareupdates.amazon.com^
+||updates.amazon.com^
+||amzdigitaldownloads.edgesuite.net^
+||amzdigital-a.akamaihd.net^
+||d1s31zyz7dcc2d.cloudfront.net^

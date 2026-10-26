@@ -108,13 +108,14 @@ media() {
   local name src dest path size pushed=0 removed=0 skipped=0 mb=0
   for name in all "$IP"; do
     src="$MEDIA/$name"; dest="$DIR/$name"
+    # Only folders that exist are mirrored (an empty one clears the device's copy); a missing one is
+    # left alone, so a container without the media volume doesn't wipe the devices.
+    [[ -d "$src" ]] || continue
     local -A have=() want=()
     while read -r size path; do [[ -n "$path" ]] && have[$path]=$size; done \
       < <(run "cd $(q "$dest") 2>/dev/null && find . -type f -exec stat -c '%s %n' {} +")
-    if [[ -d "$src" ]]; then
-      while read -r size path; do want[$path]=$size; done \
-        < <(cd "$src" && find . -type f ! -name '.*' -exec stat -c '%s %n' {} +)
-    fi
+    while read -r size path; do want[$path]=$size; done \
+      < <(cd "$src" && find . -type f ! -name '.*' -exec stat -c '%s %n' {} +)
     for path in "${!have[@]}"; do
       [[ "${want[$path]-}" == "${have[$path]}" ]] && continue
       run rm -f "$(q "$dest/${path#./}")"

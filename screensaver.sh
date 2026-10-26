@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Aerial Views as the screensaver, set to what each device's screen can show, plus your own media.
+# Settings are in firetv.conf (SCREENSAVER_*, MEDIA_RESERVE_MB).
+# Usage: ./screensaver.sh <device-ip>[:port] apply|media|restore
+#   apply    make Aerial Views the screensaver, set its timing, and import its settings: sources and
+#            video quality for this screen
+#   media    copy media/all/ and media/<ip>/ to the device's Screensaver folder
+#   restore  switch back to Amazon's screensaver and Fire OS's timing
+set -euo pipefail
+. "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port] apply|media|restore}"
+
+PKG=com.neilturner.aerialviews
+AERIAL=$PKG/.ui.screensaver.DreamActivity
+AMAZON=com.amazon.ftv.screensaver/.app.services.ScreensaverService
+DIR=/sdcard/Screensaver
+SETTINGS=/sdcard/Download/firetv-reclaim.avsettings
+q() { printf "'%s'" "${1//\'/\'\\\'\'}"; } # quote a path for the device shell
+
+# Fire OS 7.6 also reads contextual_screen_off_timeout, and 8.1's Ambient Experience overrides the
+# screensaver unless it's off (both from Aerial Views' docs); Fire OS 6 ignores them.
+set_screensaver() { # <component> <start ms> <sleep ms, -1 never> <ambient 0|1>
+  for k in screensaver_components screensaver_default_component; do run settings put secure "$k" "$1"; done
+  run settings put secure screensaver_enabled 1
+  run settings put system screen_off_timeout "$2"
+  run settings put secure contextual_screen_off_timeout "$2"
+  run settings put secure sleep_timeout "$3"
+  run settings put secure amazon_ambient_enabled "$4"
+}
+
+# The largest display mode, HDR types and hardware HEVC, from DisplayCaps in the helper dex.
+caps() {
+  a push "$ROOT/homeredirect/homeredirect.dex" /data/local/tmp/displaycaps.dex >/dev/null 2>&1
+  run "CLASSPATH=/data/local/tmp/displaycaps.dex app_process /system/bin DisplayCaps; rm -f /data/local/tmp/displaycaps.dex"
+}
+
+# Aerial Views settings in its .avsettings import format.
+settings_file() { # <caps>
+  local height=0 hevc=0 res sdr apple src
+  [[ $1 =~ height=([0-9]+) ]] && height=${BASH_REMATCH[1]}
+  [[ $1 =~ hevc=1 ]] && hevc=1
+  res=$( ((height >= 2160)) && echo 4K || echo 1080)
+  # Every source has HEVC SDR; Apple's HDR versions are Dolby Vision, so HDR10-only screens get SDR.
+  if ((hevc)); then sdr=VIDEO_${res}_SDR; else sdr=VIDEO_1080_H264; fi
+  apple=$sdr
+  [[ $hevc == 1 && $1 =~ hdr=[a-z0-9,]*dv ]] && apple=VIDEO_${res}_HDR
+  if [[ "$SCREENSAVER_QUALITY" != auto ]]; then apple=$SCREENSAVER_QUALITY; sdr=${SCREENSAVER_QUALITY/_HDR/_SDR}; fi
+  for src in apple amazon comm1 comm2 local; do
+    if [[ " $SCREENSAVER_SOURCES " == *" $src "* ]]; then
+      echo "bool_${src}_videos_enabled=true"
+    else
+      echo "bool_${src}_videos_enabled=false"
+    fi
+  done
+  echo "string_apple_videos_quality=$apple"
+  echo "string_comm1_videos_quality=$sdr"
+  echo "string_comm2_videos_quality=$sdr"
+  # Amazon's set is HEVC only
+  [[ $sdr == *H264 ]] && echo "bool_amazon_videos_enabled=false" || echo "string_amazon_videos_quality=$sdr"
+  echo "string_local_videos_search_type=FOLDER_ACCESS"
+  echo "string_local_videos_legacy_volume=/storage/emulated/0"
+  echo "string_local_videos_legacy_volume_label=Internal storage"
+  echo "string_local_videos_legacy_folder=/Screensaver"
+  echo "bool_local_videos_legacy_search_subfolders=true"
+  echo "stringset_local_media_selection=VIDEOS|||PHOTOS"
+}
+
+# Opens the settings file in Aerial Views and presses IMPORT (merging, not clearing), checking focus
+# before each key press. Prints "imported" on success.
+import_settings() {
+  run "focused() { uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; tr '>' '\n' < /data/local/tmp/ui.xml | grep 'focused=\"true\"' | grep -o 'resource-id=\"[^\"]*\"'; }
+    input keyevent WAKEUP; am force-stop $PKG
+    am start -a android.intent.action.VIEW -d file://$SETTINGS -t application/avsettings -n $PKG/.ui.MainActivity >/dev/null
+    sleep 4
+    for k in DPAD_DOWN DPAD_RIGHT DPAD_RIGHT done; do
+      case \"\$(focused)\" in *id/button1*) input keyevent DPAD_CENTER; sleep 2; echo imported; break ;; esac
+      [ \$k = done ] || { input keyevent \$k; sleep 1; }
+    done
+    rm -f /data/local/tmp/ui.xml; am force-stop $PKG; input keyevent HOME"
+}
+
+apply() {
+  run pm path $PKG >/dev/null || { echo "$IP: Aerial Views isn't installed (add aerialviews to APPS)"; exit 1; }
+  local caps tmp sleep_ms=-1
+  caps=$(caps)
+  tmp=$(mktemp)
+  settings_file "$caps" > "$tmp"
+  echo "$IP: $caps, Apple videos at $(grep -m1 apple_videos_quality "$tmp" | cut -d= -f2)"
+  a push "$tmp" "$SETTINGS" >/dev/null 2>&1
+  rm -f "$tmp"
+  run pm grant $PKG android.permission.READ_EXTERNAL_STORAGE || true
+  run mkdir -p "$DIR"
+  ((SCREENSAVER_RUN_SEC > 0)) && sleep_ms=$(((SCREENSAVER_START_MIN * 60 + SCREENSAVER_RUN_SEC) * 1000))
+  set_screensaver "$AERIAL" $((SCREENSAVER_START_MIN * 60000)) "$sleep_ms" 0
+  echo "$IP: starts after ${SCREENSAVER_START_MIN} min idle, then the device sleeps after $(
+    ((SCREENSAVER_RUN_SEC > 0)) && echo "${SCREENSAVER_RUN_SEC} s" || echo never)"
+  if [[ "$(import_settings)" == *imported* ]]; then
+    run rm -f "$SETTINGS"
+    echo "$IP: Aerial Views is the screensaver, settings imported"
+  else
+    echo "$IP: Aerial Views is the screensaver; press IMPORT on the screen to apply its settings"
+  fi
+}
+
+# Mirrors media/all and media/<ip> to the device's Screensaver folder. Files that would leave less
+# than MEDIA_RESERVE_MB free are skipped, so a big library can't fill the device.
+media() {
+  [[ -d "$MEDIA" ]] || { echo "$IP: no media folder at $MEDIA"; return; }
+  local name src dest path size pushed=0 removed=0 skipped=0 mb=0
+  for name in all "$IP"; do
+    src="$MEDIA/$name"; dest="$DIR/$name"
+    local -A have=() want=()
+    while read -r size path; do [[ -n "$path" ]] && have[$path]=$size; done \
+      < <(run "cd $(q "$dest") 2>/dev/null && find . -type f -exec stat -c '%s %n' {} +")
+    if [[ -d "$src" ]]; then
+      while read -r size path; do want[$path]=$size; done \
+        < <(cd "$src" && find . -type f ! -name '.*' -exec stat -c '%s %n' {} +)
+    fi
+    for path in "${!have[@]}"; do
+      [[ "${want[$path]-}" == "${have[$path]}" ]] && continue
+      run rm -f "$(q "$dest/${path#./}")"
+      unset 'have[$path]'
+      removed=$((removed + 1))
+    done
+    while read -r path; do
+      [[ -z "$path" || -n "${have[$path]-}" ]] && continue
+      size=${want[$path]}
+      if ((size / 1048576 + MEDIA_RESERVE_MB > $(free_mb))); then skipped=$((skipped + 1)); continue; fi
+      a push "$src/${path#./}" "$dest/${path#./}" >/dev/null 2>&1
+      pushed=$((pushed + 1)); mb=$((mb + size / 1048576))
+    done < <(printf '%s\n' "${!want[@]}" | sort)
+  done
+  run "find $(q "$DIR") -mindepth 1 -depth -type d -exec rmdir {} + 2>/dev/null; true"
+  echo "$IP: media: $pushed copied (${mb} MB), $removed removed, $skipped skipped to keep ${MEDIA_RESERVE_MB} MB free; $(free_mb) MB free"
+}
+
+connect
+case "${2:-}" in
+  apply) apply ;;
+  media) media ;;
+  restore) set_screensaver "$AMAZON" 300000 840000 1; echo "$IP: Amazon's screensaver and Fire OS timing are back" ;;
+  *) echo "usage: $0 <device-ip>[:port] apply|media|restore"; exit 1 ;;
+esac

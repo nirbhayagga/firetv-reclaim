@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
-# Full setup for a Fire TV device (TV or stick): backup, debloat, apps, reboot, home/button redirect.
+# Full setup for a Fire TV device (TV or stick): backup, debloat, apps, reboot, home/button redirect,
+# screensaver and your media. Settings are in firetv.conf. The Docker watchdog runs this for new devices.
 # Usage: ./setup.sh <device-ip>[:port] [--no-reboot]
 set -euo pipefail
-
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-ADB="$ROOT/tools/platform-tools/adb"
-TV="${1:?usage: $0 <tv-ip>[:port] [--no-reboot]}"
-[[ "$TV" == *:* ]] || TV="$TV:5555"
-IP="${TV%%:*}"
+. "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port] [--no-reboot]}"
 REBOOT=1
 [[ "${2:-}" == "--no-reboot" ]] && REBOOT=0
-a() { "$ADB" -s "$TV" "$@"; }
+MARKER=/data/local/tmp/firetv-reclaim.setup
 step() { printf '\n== %s\n' "$*"; }
+
+# Opens each missing Appstore app's page and waits for it to be installed (you press Get).
+appstore() {
+  local name pkg i
+  for name in $APPSTORE; do
+    pkg=$(app_package "$name")
+    if installed "$pkg"; then echo "$name: already installed"; continue; fi
+    echo "$name: press Get on the screen (waiting up to ${APPSTORE_WAIT_SEC}s)"
+    run "input keyevent WAKEUP; am start -a android.intent.action.VIEW -d 'amzn://apps/android?p=$pkg'" >/dev/null
+    for ((i = 0; i < APPSTORE_WAIT_SEC; i += 5)); do installed "$pkg" && break; sleep 5; done
+    if installed "$pkg"; then echo "$name: installed"; else echo "$name: not installed, skipped"; fi
+  done
+  run input keyevent HOME >/dev/null
+}
 
 if [[ ! -x "$ADB" ]]; then
   step "Downloading adb (Google platform-tools)"
@@ -26,23 +36,21 @@ wait_for_device() {
     (( i % 10 == 0 )) && { "$ADB" disconnect "$TV" >/dev/null 2>&1; "$ADB" connect "$TV" >/dev/null 2>&1; }
     sleep 3
   done
-  echo "TV not reachable/authorized at $TV"; exit 1
+  echo "Device not reachable/authorized at $TV"; exit 1
 }
 
-step "Connecting to $TV (accept 'Allow USB debugging' on the TV and tick 'Always allow')"
-"$ADB" connect "$TV" >/dev/null 2>&1 || true
-# Fire OS accepts one ADB client at a time; release the device for the watchdog when done.
-trap '"$ADB" disconnect "$TV" >/dev/null 2>&1' EXIT
+step "Connecting to $TV (accept 'Allow USB debugging' on the screen and tick 'Always allow')"
+connect
 wait_for_device
-MODEL=$(a shell getprop ro.product.model | tr -d '\r')
-OS=$(a shell getprop ro.build.version.name | tr -d '\r')
-ABI=$(a shell getprop ro.product.cpu.abi | tr -d '\r')
-echo "$MODEL, $OS, $ABI"
+MODEL=$(run getprop ro.product.model)
+OS=$(run getprop ro.build.version.name)
+ABI=$(run getprop ro.product.cpu.abi)
+echo "$MODEL, $OS, $ABI, $(free_mb) MB free"
 [[ "$MODEL" == AFTKMST12 ]] || echo "Note: package lists were made on an AFTKMST12; missing packages are just skipped."
 
-BK="$ROOT/backup/$IP"
+BK="$DATA/backup/$IP"
 if [[ ! -d "$BK" ]]; then
-  step "Backing up packages and settings to backup/$IP"
+  step "Backing up packages and settings to $BK"
   mkdir -p "$BK"
   a shell getprop > "$BK/getprop.txt"
   a shell pm list packages -f -u > "$BK/packages_all.txt"
@@ -54,11 +62,23 @@ fi
 step "Debloating"
 "$ROOT/firetv-debloat.sh" apply "$TV"
 
-step "Installing apps"
-python3 -I "$ROOT/fetch_apks.py" "$ROOT/apks" "$ABI" | while read -r apk; do
-  printf '%s: ' "$(basename "$apk")"
-  a install -r "$apk" | tail -1
-done
+if [[ -n "$APPS" ]]; then
+  step "Installing apps: $APPS"
+  # shellcheck disable=SC2086 # APPS is a list
+  list=$(python3 -I "$ROOT/fetch_apks.py" "$DATA/apks" "$ABI" $APPS)
+  mapfile -t apks <<< "$list"
+  need=$(( $(du -cm "${apks[@]}" | tail -1 | cut -f1) * 3 ))  # APK, its unpacked copy, headroom
+  (( need <= $(free_mb) )) || { echo "Need about $need MB free to install the apps, the device has $(free_mb) MB"; exit 1; }
+  for apk in "${apks[@]}"; do
+    # An app installed from the Appstore has a different signature, so it can't be replaced; keep going.
+    printf '%s: %s\n' "$(basename "$apk")" "$(a install -r "$apk" 2>&1 | tail -1)"
+  done
+fi
+
+if [[ -n "$APPSTORE" ]]; then
+  step "Appstore apps: $APPSTORE"
+  appstore
+fi
 
 if (( REBOOT )); then
   step "Rebooting so the disabled apps stop running"
@@ -66,21 +86,28 @@ if (( REBOOT )); then
   sleep 20
   for i in $(seq 1 40); do
     "$ADB" connect "$TV" >/dev/null 2>&1 || true
-    [[ "$(a shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && break
+    [[ "$(run getprop sys.boot_completed 2>/dev/null)" == 1 ]] && break
     sleep 4
   done
   sleep 10
 fi
 
-step "Starting the home screen / remote button redirect"
-RULES="$ROOT/homeredirect/rules.conf"
-[[ -f "$ROOT/homeredirect/rules-$IP.conf" ]] && RULES="$ROOT/homeredirect/rules-$IP.conf"
-"$ROOT/homeredirect/homeredirect.sh" "$TV" deploy "$RULES"
+if [[ -n "$("$ROOT/homeredirect/homeredirect.sh" "$TV" rules)" ]]; then
+  step "Starting the home screen / remote button redirect"
+  "$ROOT/homeredirect/homeredirect.sh" "$TV" deploy
+fi
 
+if [[ " $APPS " == *" aerialviews "* ]]; then
+  step "Screensaver"
+  "$ROOT/screensaver.sh" "$TV" apply
+  [[ -d "$MEDIA" ]] && "$ROOT/screensaver.sh" "$TV" media
+fi
+
+run "date '+%F %T' > $MARKER"
 cat <<EOF
 
-Done. On the TV:
+Done, $(free_mb) MB free. On the device:
   - Open Projectivy once and finish its setup (allow TV listings; notification access is optional).
   - Settings > Preferences > Featured Content: turn video/audio autoplay off.
-The redirect stops if the TV loses power; the homelab watchdog (watchdog/) restarts it.
+The redirect stops if the device loses power; the homelab watchdog (watchdog/) restarts it.
 EOF

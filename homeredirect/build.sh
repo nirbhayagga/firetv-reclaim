@@ -23,7 +23,7 @@ B="$HERE/build"
 rm -rf "$B" && mkdir -p "$B"
 # Target 8 against android.jar; the stubs stand in for hidden framework classes and stay out of the dex.
 "${JAVAC[@]}" -source 8 -target 8 -bootclasspath "$AJ" -nowarn -d "$B/stubs" $(find "$HERE/stubs" -name '*.java') 2>&1 | grep -vE '^warning|^[0-9]+ warning' || true
-"${JAVAC[@]}" -source 8 -target 8 -bootclasspath "$AJ" -cp "$B/stubs" -nowarn -d "$B/classes" "$HERE/src/HomeRedirect.java" 2>&1 | grep -vE '^warning|^[0-9]+ warning|^Note' || true
+"${JAVAC[@]}" -source 8 -target 8 -bootclasspath "$AJ" -cp "$B/stubs" -nowarn -d "$B/classes" "$HERE"/src/*.java 2>&1 | grep -vE '^warning|^[0-9]+ warning|^Note' || true
 java -cp "$D8" com.android.tools.r8.D8 --release --min-api 25 --lib "$AJ" --classpath "$B/stubs" --output "$B" "$B"/classes/*.class
 mv "$B/classes.dex" "$HERE/homeredirect.dex"
 echo "built $HERE/homeredirect.dex ($(stat -c %s "$HERE/homeredirect.dex") bytes)"

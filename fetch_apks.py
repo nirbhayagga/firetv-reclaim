@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 CATALOG = Path(__file__).with_name("apps.conf")
-KODI_DIRS = {"armeabi-v7a": "arm", "arm64-v8a": "arm64"}
+KODI_DIRS = {"armeabi-v7a": "arm", "arm64-v8a": "arm64-v8a"}
 VLC_DIR = "https://download.videolan.org/pub/videolan/vlc-android/last/"
 
 

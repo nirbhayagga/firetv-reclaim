@@ -6,6 +6,7 @@ Take back an Amazon Fire TV device (a Fire TV Edition TV or a Fire TV Stick) ove
 - swap Amazon's home screen for Projectivy, with no flash of the Amazon screen
 - remap the remote's app buttons to the apps you actually use
 - replace Amazon's screensaver, which keeps asking you to personalize it or sign in
+- type on the TV and open apps from a phone, without Amazon's app
 
 Set a device up once from a computer with `setup.sh`, or let a Docker container on a homelab set up new devices and keep them running.
 
@@ -13,7 +14,7 @@ What setup does to a device:
 
 - **Backup:** saves the package list, `getprop` and every Fire OS setting before changing anything, and the APKs of any app it uninstalls.
 - **Privacy:** limits ad tracking and turns off interest-based ads and usage-data collection.
-- **Debloat:** disables about 40 Amazon packages: telemetry, ads/sponsored content, shopping, most of Alexa, Prime Video, Freevee, Music, Photos, Silk, Games, Kids, Channels, tutorials, forced-update prompts. Packages Fire OS marks as protected are blocked from running in the background instead.
+- **Debloat:** disables up to about 60 Amazon packages: telemetry and logging, ads and sponsored rows, shopping, the content recognition that fingerprints what's on screen (HDMI inputs included), the backup of Wi-Fi passwords to Amazon, the Alexa extras, Prime Video, Freevee, Music, Photos, Silk, Games, Kids, tutorials, forced-update prompts. Packages Fire OS marks as protected are blocked from running in the background instead.
 - **Cleanup:** turns animations and featured-content autoplay off, and uninstalls the preinstalled apps you list in `REMOVE` (none by default).
 - **Apps:** installs the apps you list from their releases, after checking SHA-256 checksums: Projectivy Launcher, Wholphin (Jellyfin), TV Bro (browser) and Aerial Views (screensaver) by default. Apps that only exist on the Amazon Appstore get their Appstore page opened instead.
 - **Redirect:** starts HomeRedirect, which opens your launcher instead of Amazon's home and remaps the remote's app buttons.
@@ -26,12 +27,12 @@ Nothing is deleted from the system partition. Everything can be undone (see Undo
 | Device | Fire OS | Debloat | HomeRedirect | Buttons | Screensaver |
 |---|---|---|---|---|---|
 | Toshiba 43LF621U19 Fire TV Edition (AFTKMST12) | 6.7.1.1 (Android 7.1) | yes | yes | yes | yes, 4K |
-| Fire TV Stick 4K Max (AFTKRT) | 8.1.8.5 (Android 11) | not set up yet | needs porting | | |
+| Fire TV Stick 4K Max (AFTKRT) | 8.1.8.5 (Android 11) | not set up yet | not tried yet | | |
 
 Notes on other devices:
 
 - **Fire OS 6 devices**, such as the Fire TV Stick 4K (2018), should work as-is.
-- **Fire OS 7 and 8** (Android 9 and 11): the debloat works, since missing packages are skipped. HomeRedirect checks the framework on startup and refuses to run until it's ported. Projectivy's own accessibility override may already work there. The screensaver also sets the extra settings Aerial Views needs on Fire OS 7.6 and 8.1.
+- **Fire OS 7 and 8** (Android 9 and 11): the debloat works, since missing packages are skipped, and its lists include the Fire OS 7 and 8 packages. HomeRedirect handles Android 11's way of starting apps, but the home redirect and the app buttons haven't been tried there yet. Projectivy's own accessibility override may already work there. The screensaver also sets the extra settings Aerial Views needs on Fire OS 7.6 and 8.1.
 - **Vega OS** (Fire TV Stick 4K Select, 2025) isn't Android, so none of this applies.
 
 ## Settings
@@ -48,6 +49,7 @@ Everything you might want to change is in `firetv.conf`:
 | `BUTTONS` | `APP_1=disneyplus APP_2=jellyfin APP_3=youtube APP_4=wholphin` | what the remote's app buttons open; empty keeps them stock |
 | `REMOVE` | empty | preinstalled apps to uninstall, e.g. `netflix max starz appletv`; their APKs are saved for restore |
 | `KEEP` | empty | packages the debloat should leave alone, e.g. `com.amazon.avod com.amazon.avl.ftv` (Prime Video) |
+| `ALEXA` | `off` | `off` disables the Alexa extras (media control, alerts, timers and alarms, notifications, voice skills); `on` keeps them |
 | `ANIMATION_SCALE` | `0` | 0 off, 0.5 fast, 1 normal |
 | `SCREENSAVER_START_MIN` | `5` | minutes idle before the screensaver starts |
 | `SCREENSAVER_RUN_SEC` | `60` | seconds it plays before the device sleeps, `0` for never |
@@ -76,14 +78,19 @@ The `guest` preset installs everything from GitHub, so the device works signed o
 
 `apps.conf` lists the apps the settings can name, with each one's package and where it comes from:
 
-- **From GitHub releases**, checked against GitHub's SHA-256: `projectivy`, `wholphin`, `jellyfin`, `smarttube`, `tvbro`, `aerialviews`, `moonlight`, `nova`
-- **From Kodi's mirror**, checked against its `.sha256` file: `kodi`
-- **Appstore only:** `youtube`, `netflix`, `disneyplus`, `max`, `appletv`, `starz`, `peacock`
+- **From GitHub releases**, checked against GitHub's SHA-256:
+  - home, media and streaming: `projectivy`, `ltvlauncher` (open-source launcher), `wholphin`, `jellyfin`, `smarttube`, `smarttwitch` (Twitch, no ads), `aerialviews`, `immichframe` (Immich photo frame)
+  - players: `justplayer`, `mpv`, `nova`
+  - tools: `tvbro` (browser), `materialfiles` (SMB, SFTP and WebDAV shares), `localsend` (files from a phone or computer), `airplay` (plays videos sent from an iPhone; no screen mirroring)
+  - game streaming: `moonlight`, `artemis` (for the Apollo host)
+  - Fire OS 7 and newer only: `tailscale`, `keymapper`
+- **From the project's own server**, checked against its `.sha256` file: `kodi`, `vlc`
+- **Appstore only:** `youtube`, `netflix`, `disneyplus`, `max`, `appletv`, `starz`, `peacock`, `plex`, `emby`, `spotify`, `twitch`, `downloader`
 - **Built in:** `primevideo`
 
 Amazon has no download API and Appstore APKs can't be redistributed, so for apps in `APPSTORE` setup opens the app's Appstore page and waits for you to press Get. That needs an Amazon account on the device.
 
-To add an app, add a line to `apps.conf` with its name, package and source.
+To add an app, add a line to `apps.conf` with its name, package and source. A few apps have notes there, e.g. LocalSend has open issues with remote use on Fire TV.
 
 ## Set up a device
 
@@ -121,7 +128,7 @@ One container looks after any number of devices. Every minute it checks each dev
 - It starts the helper again after a reboot or power cut.
 - It pushes changed rules, which the helper picks up live, and new helper builds.
 - It copies your media when the `media/` folder changes.
-- With `REMOTE_PORT` set, it serves a phone keyboard page (see Phone keyboard).
+- With `REMOTE_PORT` set, it serves a phone remote page (see Phone remote).
 
 The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source. Copy `watchdog/docker-compose.yml` to the homelab, set `DEVICES`, then:
 
@@ -143,16 +150,50 @@ Folders next to the compose file:
 - **Unsupported devices:** if the helper refuses to run on a device, e.g. an unported Fire OS version, the watchdog logs why and retries hourly instead of every minute. A failed setup is also retried hourly.
 - **Building from source:** with a clone of the repo, switch the compose file to its `build:` line, or run `docker build -f watchdog/Dockerfile .` from the repo root.
 
-### Phone keyboard
+### Phone remote
 
-Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set (the compose file uses `8080`), open `http://<homelab>:8080` on a phone, pick the device, select a text box on the TV, and type on the phone. You don't need Amazon's Fire TV app or an Amazon account. The page also has Delete, Clear field, Enter, a D-pad, Back, Home and Play/Pause.
+Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set (the compose file uses `8080`), open `http://<homelab>:8080` on a phone, pick the device, select a text box on the TV, and type on the phone. You don't need Amazon's Fire TV app. The page also has Delete, Clear field, Enter, a D-pad, Back, Home, Play/Pause, and a grid of the device's apps and HDMI inputs to open.
 
-- It sends keys over the container's own ADB connection, so it doesn't take the single ADB slot from the watchdog.
-- **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key, which is Play/Pause on that keyboard; otherwise it sends a normal Enter.
-- **Characters:** only what's on a US keyboard. Accented letters and emoji are skipped, and the page says how many.
-- **What it can do:** type text and press the keys listed above, the same as someone holding the remote. It can't run commands on the TVs; text is quoted, and keys come from a fixed list.
+- **Pairing:** press Pair, and the TV shows a 4-digit PIN to type on the page. The page then uses Amazon's own remote API, the one the Fire TV app uses, which runs on the TV and talks to the container directly on your network. Once paired:
+  - any text works, accented letters and emoji included
+  - "type live" sends the text box to the TV as you type
+  - the app grid shows app icons
+  - the pairing is saved in `data/remote/<ip>.token`; Unpair removes it
+- **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
+- **PIN screen:** pairing needs Amazon's PIN screen app, which older versions of this debloat disabled. The page turns it back on when you press Pair, and so does the debloat.
+- **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key; otherwise it sends a normal Enter.
+- **What it can do:** type, press the keys listed above and open apps, the same as someone holding the remote. It can't run commands on the TVs; text is quoted, keys come from a fixed list, and app names are checked.
 - **Access:** set `REMOTE_PASSWORD`; the browser asks for it once, with any user name. Without one, anyone who can reach the port can use the page, so keep it on your LAN or behind your reverse proxy's login. The password goes over plain HTTP, so it guards against people on your network, not against someone watching the traffic. Remove `REMOTE_PORT` to turn the page off.
 - **Other websites:** the page only takes JSON from its own address, so a website someone opens on your network can't send keys through it.
+
+The page's requests work from scripts too, e.g. Home Assistant's `rest_command`. `device` is an entry of `DEVICES` with its port; keys are `up`, `down`, `left`, `right`, `ok`, `back`, `home`, `playpause`, `enter`, `backspace` and `clear`; `id` is a package or `<package>/<activity>`.
+
+```yaml
+rest_command:
+  firetv_key:
+    url: http://homelab:8080/key
+    method: post
+    content_type: application/json
+    username: ha
+    password: !secret firetv_remote_password
+    payload: '{"device": "{{ device }}", "key": "{{ key }}"}'
+  firetv_launch:
+    url: http://homelab:8080/launch
+    method: post
+    content_type: application/json
+    username: ha
+    password: !secret firetv_remote_password
+    payload: '{"device": "{{ device }}", "id": "{{ app }}"}'
+  firetv_text:
+    url: http://homelab:8080/text
+    method: post
+    content_type: application/json
+    username: ha
+    password: !secret firetv_remote_password
+    payload: '{"device": "{{ device }}", "text": {{ text | to_json }}, "enter": true}'
+```
+
+Then, e.g., `rest_command.firetv_launch` with `device: "192.168.1.50:5555"` and `app: org.jellyfin.androidtv`.
 
 ## Screensaver
 
@@ -184,13 +225,17 @@ For a library too big for the device, add a Samba, WebDAV or Immich source in Ae
 | Prime Video | `APP_2` | Jellyfin |
 | HBO | `APP_3` | YouTube |
 | PS Vue | `APP_4` | Wholphin |
+| Alexa | `SEARCH` | stock |
+| Live TV | `LIVE_TV` | stock (Amazon's guide) |
 
 A target is an app name from `apps.conf`, a package, `<package>/<activity>`, or a key, e.g. `key:TV_INPUT_HDMI_1`. Projectivy also has an Inputs row for the HDMI ports.
+
+Any button the debug log names can be mapped, not just the app buttons. For example, `SEARCH=key:TV_INPUT_HDMI_1 LIVE_TV=key:TV_INPUT_HDMI_2` turns the Alexa and Live TV buttons into input buttons. A button that opens an app screen, such as Live TV's guide, has that screen replaced before it shows. The Alexa button only shows an overlay, so its target opens when you let go of it, and the overlay may flash first.
 
 Other remotes have other buttons. To find their key names:
 
 1. Run `homeredirect/homeredirect.sh <ip> debug`.
-2. Press each app button.
+2. Press each button.
 3. Read the button names with `homeredirect/homeredirect.sh <ip> log`.
 4. Run `homeredirect/homeredirect.sh <ip> restart` to leave debug mode.
 
@@ -235,6 +280,15 @@ homeredirect/homeredirect.sh <ip> stop    # also stop the watchdog if it runs
 - Privacy toggles are under Settings > Preferences > Privacy Settings.
 - The original settings of each device are in `backup/<ip>/`.
 
+## Blocking at the DNS level
+
+If your network has a DNS blocker (AdGuard Home, Pi-hole), the lists in `dns/` cover what the debloat can't reach, such as the protected packages and apps that report on their own:
+
+- `dns/telemetry.txt`: metrics, logging, crash reports and ads. The lists these come from block them without breaking the home screen, Appstore, sign-in or streaming.
+- `dns/updates.txt`: Fire OS system updates. Optional, since it also blocks security fixes. Appstore app updates aren't affected.
+
+Add them to the blocker as lists of your own (AdGuard Home: Filters > DNS blocklists > Add a custom list). They're in adblock syntax, so each line also covers subdomains.
+
 ## Known limits
 
 - The Alexa core (`com.amazon.vizzini`) is a persistent system app, so Fire OS re-enables it at every boot.
@@ -256,5 +310,6 @@ homeredirect/homeredirect.sh <ip> stop    # also stop the watchdog if it runs
 | `fetch_apks.py` | app download with checksum check |
 | `lib.sh` | shared by the scripts: device address, adb, settings |
 | `homeredirect/` | helper and display probe source, build script, extra rules, control script |
-| `watchdog/` | homelab container (Dockerfile, compose file, loop script, phone keyboard) |
+| `watchdog/` | homelab container (Dockerfile, compose file, loop script, phone remote) |
+| `dns/` | domain block lists for a DNS blocker |
 | `.github/` | image build workflow and Dependabot config |

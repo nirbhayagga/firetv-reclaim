@@ -1,7 +1,7 @@
-! Fire TV telemetry, metrics, crash reports and ads. Safe to block: the home screen, Appstore,
-! sign-in and streaming keep working. Adblock syntax (AdGuard Home, Pi-hole v6); each line also
-! blocks subdomains. Sources: dumbtv, Perflyst/PiHoleBlocklist, HaGeZi, and a Fire TV Stick 4K Max's
-! own logs (unagi-na, global.telemetry.insights, minerva, bugsnag).
+! Fire TV telemetry, metrics, crash reports and ads. The source lists block these without breaking
+! the home screen, Appstore, sign-in or streaming. Adblock syntax (AdGuard Home, Pi-hole v6); each
+! line also blocks subdomains. Sources: dumbtv, Perflyst/PiHoleBlocklist, HaGeZi, and a Fire TV Stick
+! 4K Max's own logs (unagi-na, global.telemetry.insights, minerva, bugsnag).
 ||device-metrics-us.amazon.com^
 ||device-metrics-us-2.amazon.com^
 ||device-metrics-us-ud.amazon.com^

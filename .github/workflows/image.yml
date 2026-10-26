@@ -3,7 +3,9 @@ name: image
 on:
   push:
     branches: [main]
+    # Paths only filter branch pushes; every v* tag builds a versioned image.
     paths: [homeredirect/**, watchdog/**, presets/**, "*.sh", "*.conf", fetch_apks.py, .dockerignore, .github/workflows/image.yml]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -27,7 +29,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=sha
       - uses: docker/build-push-action@v7
         with:

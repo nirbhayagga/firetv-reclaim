@@ -326,4 +326,8 @@ Add them to the blocker as lists of your own (AdGuard Home: Filters > DNS blockl
 | `homeredirect/` | helper and display probe source, build script, extra rules, control script |
 | `watchdog/` | homelab container (Dockerfile, compose file, loop script, phone remote) |
 | `dns/` | domain block lists for a DNS blocker |
-| `.github/` | image build workflow and Dependabot config |
+| `.github/` | image build and release workflows, Dependabot config |
+
+## License
+
+MIT, see [LICENSE](LICENSE). Changes are listed in [CHANGELOG.md](CHANGELOG.md).

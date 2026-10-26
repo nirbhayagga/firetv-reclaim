@@ -5,6 +5,7 @@ logs/
 media/
 firetv-*.conf
 homeredirect/build/
+out/
 watchdog/adb/
 watchdog/config/
 watchdog/media/

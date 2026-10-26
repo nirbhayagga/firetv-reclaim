@@ -165,7 +165,7 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
   - the app grid shows app icons
   - the pairing is saved in `data/remote/<ip>.token`; Unpair removes it
 - **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
-- **PIN screen:** pairing needs Amazon's PIN screen app, which older versions of this debloat disabled. The page turns it back on when you press Pair, and so does the debloat.
+- **PIN screen:** pairing needs Amazon's PIN screen app (`com.amazon.storm.lightning.tutorial`). The debloat leaves it alone and turns it back on if something else disabled it.
 - **Stuck API:** Amazon's API server sometimes stops answering until it's restarted. The page restarts it over ADB and tries again, which takes about 10 seconds.
 - **Settings:** the Settings section shows whether the helper is running (or that the TV is waiting for you to allow USB debugging, or that another computer has its ADB connection) and when the TV last booted, and changes what the Home button and the app, Alexa and Live TV buttons open, which catalog apps are installed or removed, and when the screensaver starts and the TV sleeps. Saving writes the device's `firetv-<ip>.conf`, and the watchdog applies it within seconds, or when the TV is next on. Apply again does everything over: apps, screensaver settings, media, rules. Update apps installs newer releases of the apps that came from GitHub, Kodi or VideoLAN.
 - **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key; otherwise it sends a normal Enter.

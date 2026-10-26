@@ -1,21 +1,32 @@
-"""Download the latest sideloaded apps from their GitHub releases and verify GitHub's SHA-256 digests.
+"""Download apps from apps.conf and verify their SHA-256 checksums before printing their paths.
 
-Usage: python3 -I fetch_apks.py <out-dir> <abi>   (abi from `getprop ro.product.cpu.abi`, e.g. armeabi-v7a)
-Prints the path of each verified APK, one per line. Already-downloaded files that still match are reused.
+Usage: python3 -I fetch_apks.py <out-dir> <abi> <app> [app ...]   (abi from `getprop ro.product.cpu.abi`)
+GitHub apps are checked against the digest GitHub publishes for each release asset, Kodi against the
+.sha256 file on its mirror. Prints the path of each verified APK, one per line. Already-downloaded
+files that still match are reused.
 """
+import fnmatch
 import hashlib
 import json
 import sys
 import urllib.request
 from pathlib import Path
 
-# repo -> asset name test; {abi} is filled in per TV
-APPS = {
-    "spocky/miproja1": lambda n, abi: n.endswith(".apk"),  # Projectivy Launcher
-    "damontecres/Wholphin": lambda n, abi: n == f"Wholphin-{abi}.apk",
-    "truefedex/tv-bro": lambda n, abi: n.endswith("geckoExcluded.apk"),
-    # "yuliskov/SmartTube": lambda n, abi: n.endswith(f"_{abi}.apk"),
-}
+CATALOG = Path(__file__).with_name("apps.conf")
+KODI_DIRS = {"armeabi-v7a": "arm", "arm64-v8a": "arm64"}
+
+
+def catalog():
+    apps = {}
+    for line in CATALOG.read_text().splitlines():
+        parts = line.split("#", 1)[0].split()
+        if len(parts) == 3:
+            apps[parts[0]] = parts[2]
+    return apps
+
+
+def get(url):
+    return urllib.request.urlopen(url, timeout=60)
 
 
 def sha256(path):
@@ -26,23 +37,48 @@ def sha256(path):
     return h.hexdigest()
 
 
+def github(spec, abi):
+    """Returns (file name, url, sha256) of the newest release asset matching the pattern."""
+    repo, pattern = spec.split(":", 1)
+    pattern = pattern.replace("{abi}", abi)
+    release = json.load(get(f"https://api.github.com/repos/{repo}/releases/latest"))
+    assets = sorted((a for a in release["assets"] if fnmatch.fnmatch(a["name"], pattern)), key=lambda a: a["name"])
+    if not assets:
+        sys.exit(f"{repo}: no asset matching {pattern} in {release['tag_name']}")
+    asset = assets[0]
+    expected = (asset.get("digest") or "").removeprefix("sha256:")
+    if not expected:
+        sys.exit(f"{repo}: GitHub published no digest for {asset['name']}, refusing to install it")
+    return asset["name"], asset["browser_download_url"], expected
+
+
+def kodi(abi):
+    if abi not in KODI_DIRS:
+        sys.exit(f"kodi: no build for {abi}")
+    tag = json.load(get("https://api.github.com/repos/xbmc/xbmc/releases/latest"))["tag_name"]
+    name = f"kodi-{tag}-{abi}.apk"
+    url = f"https://mirrors.kodi.tv/releases/android/{KODI_DIRS[abi]}/{name}"
+    expected = get(url + ".sha256").read().decode().split()[0]
+    return name, url, expected
+
+
 def main():
-    out, abi = Path(sys.argv[1]), sys.argv[2]
+    out, abi, names = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+    apps = catalog()
+    for n in names:
+        if n not in apps:
+            sys.exit(f"unknown app {n}; apps.conf has {' '.join(apps)}")
+        if not (apps[n].startswith("github:") or apps[n] == "kodi"):
+            sys.exit(f"{n} comes from {apps[n]}, not a download; list it in APPSTORE instead")
     out.mkdir(parents=True, exist_ok=True)
-    for repo, pick in APPS.items():
-        release = json.load(urllib.request.urlopen(f"https://api.github.com/repos/{repo}/releases/latest"))
-        asset = next((a for a in release["assets"] if pick(a["name"], abi)), None)
-        if asset is None:
-            sys.exit(f"{repo}: no asset for {abi} in {release['tag_name']}")
-        expected = (asset.get("digest") or "").removeprefix("sha256:")
-        if not expected:
-            sys.exit(f"{repo}: GitHub published no digest for {asset['name']}, refusing to install it")
-        dest = out / asset["name"]
+    for n in names:
+        name, url, expected = kodi(abi) if apps[n] == "kodi" else github(apps[n].removeprefix("github:"), abi)
+        dest = out / name
         if not (dest.exists() and sha256(dest) == expected):
-            urllib.request.urlretrieve(asset["browser_download_url"], dest)
+            urllib.request.urlretrieve(url, dest)
             if sha256(dest) != expected:
                 dest.unlink()
-                sys.exit(f"{repo}: checksum mismatch for {asset['name']}")
+                sys.exit(f"{n}: checksum mismatch for {name}")
         print(dest)
 
 

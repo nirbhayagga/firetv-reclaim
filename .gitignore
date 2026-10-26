@@ -2,6 +2,10 @@ tools/
 apks/
 backup/
 logs/
+media/
+firetv-*.conf
 homeredirect/build/
 watchdog/adb/
-watchdog/rules/
+watchdog/config/
+watchdog/media/
+watchdog/data/

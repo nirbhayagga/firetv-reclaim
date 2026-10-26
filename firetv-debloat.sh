@@ -3,16 +3,25 @@
 # packages a device does not have are just skipped).
 # Usage: ./firetv-debloat.sh apply|restore <tv-ip>[:port]
 # Safe to re-run, e.g. after a factory reset or a Fire OS update that undoes things.
+# KEEP, REMOVE and ANIMATION_SCALE in firetv.conf adjust it.
 set -u
+. "$(dirname "$0")/lib.sh" "${2:?usage: $0 apply|restore <tv-ip>[:port]}"
 
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-ADB="$ROOT/tools/platform-tools/adb"
-TV="${2:?usage: $0 apply|restore <tv-ip>[:port]}"
-[[ "$TV" == *:* ]] || TV="$TV:5555"
-LOG="$ROOT/logs/${TV%%:*}.log"
-mkdir -p "$ROOT/logs"
-sh() { "$ADB" -s "$TV" shell "$@"; }
-"$ADB" connect "$TV" >/dev/null 2>&1 || true
+LOG="$DATA/logs/$IP.log"
+SAVED="$DATA/backup/$IP/apks" # APKs of the apps this uninstalls, for restore
+mkdir -p "$DATA/logs"
+sh() { a shell "$@"; }
+connect
+
+# Copies an app's APK files (base and splits) into the backup before it's uninstalled.
+save_apks() {
+  local dir="$SAVED/$1" path
+  [[ -n "$(ls "$dir"/*.apk 2>/dev/null)" ]] && return 0
+  mkdir -p "$dir"
+  for path in $(run pm path "$1" | sed 's/^package://'); do
+    a pull "$path" "$dir/" >/dev/null 2>&1 || { rm -rf "$dir"; return 1; }
+  done
+}
 
 # Telemetry, usage reporting, surveys
 TELEMETRY=(
@@ -51,8 +60,9 @@ PROTECTED=(
   com.amazon.tv.csapp com.amazon.device.software.ota com.amazon.device.software.ota.override
 )
 
-# Third-party apps to uninstall (reinstall from the Appstore if wanted)
-UNINSTALL=(com.netflix.ninja com.hbo.hbonow com.starz.starzplay.firetv com.apple.atve.amazon.appletv)
+# Apps to uninstall: REMOVE in firetv.conf (none by default); their APKs are saved for restore
+UNINSTALL=()
+for n in $REMOVE; do UNINSTALL+=("$(app_package "$n")"); done
 
 # Privacy settings (secure namespace)
 PRIVACY=(
@@ -61,26 +71,35 @@ PRIVACY=(
   usage_metrics_marketing_enabled=0 settingsApp:appUsageData:value=0
   settingsApp:deviceUsageData:value=0
 )
-ANIM_SCALE=0
+# Featured content on Amazon's home: no video or sound autoplay (global namespace, Fire OS 7+)
+FEATURED=(com.amazon.tv.settings.featured_item_video_enabled=0 com.amazon.tv.settings.featured_item_video_volume=0.0)
 
 case "${1:-}" in
   apply)
     for kv in "${PRIVACY[@]}"; do sh settings put secure "${kv%%=*}" "${kv#*=}"; done
+    for kv in "${FEATURED[@]}"; do sh settings put global "${kv%%=*}" "${kv#*=}"; done
     for ns in global system; do
       for k in window_animation_scale transition_animation_scale animator_duration_scale; do
-        sh settings put "$ns" "$k" "$ANIM_SCALE"
+        sh settings put "$ns" "$k" "$ANIMATION_SCALE"
       done
     done
     for p in "${DISABLE[@]}"; do
+      keep "$p" && continue
       printf '%s\t%s\n' "$p" "$(sh pm disable-user --user 0 "$p" 2>&1 | tr -d '\r')" | tee -a "$LOG"
     done
     for p in "${PROTECTED[@]}"; do
+      keep "$p" && continue
       sh cmd appops set "$p" RUN_IN_BACKGROUND ignore
       printf '%s\tbackground blocked\n' "$p" | tee -a "$LOG"
     done
     for p in "${UNINSTALL[@]}"; do
-      sh pm path "$p" >/dev/null 2>&1 || continue
-      printf '%s\t%s\n' "$p" "$(sh pm uninstall "$p" 2>&1 | tr -d '\r')" | tee -a "$LOG"
+      keep "$p" && continue
+      installed "$p" || continue
+      if ! save_apks "$p"; then
+        printf '%s\tcould not save its APKs, left installed\n' "$p" | tee -a "$LOG"
+        continue
+      fi
+      printf '%s\t%s (APKs saved)\n' "$p" "$(sh pm uninstall "$p" 2>&1 | tr -d '\r')" | tee -a "$LOG"
     done
     ;;
   restore)
@@ -89,8 +108,14 @@ case "${1:-}" in
     for k in window_animation_scale transition_animation_scale animator_duration_scale; do
       sh settings put global "$k" 1.0; sh settings put system "$k" 1.0
     done
+    for dir in "$SAVED"/*/; do
+      [[ -d "$dir" ]] || continue
+      p=$(basename "$dir")
+      installed "$p" && continue
+      printf '%s: %s\n' "$p" "$(a install-multiple -r "$dir"*.apk 2>&1 | tail -1)"
+    done
     echo "Privacy settings left as-is; toggle them in Settings > Preferences > Privacy Settings."
-    echo "Uninstalled apps (${UNINSTALL[*]}) must be reinstalled from the Appstore."
+    echo "Apps uninstalled before their APKs were saved come back from the Appstore."
     ;;
   *) echo "usage: $0 apply|restore <tv-ip>[:port]"; exit 1 ;;
 esac

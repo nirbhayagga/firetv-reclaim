@@ -9,8 +9,10 @@
 # on top of the image defaults, the same way setup.sh reads them.
 #
 # Every FAST seconds it checks whether each device is up, has rebooted and runs the helper, so the
-# helper is back within seconds of a reboot. The rest (setup, media, rules, dex) runs every INTERVAL
-# seconds, right after a reboot, and when the phone page saves settings.
+# helper is back within seconds of a reboot. The rest (setup, apps, screensaver timing, media, rules,
+# dex) runs every INTERVAL seconds, right after a reboot, and when the phone page saves settings.
+# While Home Assistant or the phone page is watching a device, the quick check also reads whether its
+# screen is on, the app in front and whether it's playing.
 set -u -o pipefail
 APP="${APP:-/app}"
 export CONFIG_DIR="${CONFIG_DIR:-/config}" MEDIA="${MEDIA:-/media}" DATA="${DATA:-/data}" ADB="${ADB:-adb}"
@@ -30,8 +32,15 @@ running() { adb -s "$1" shell pidof homeredirect >/dev/null 2>&1; }
 recent() { [ -f "$1" ] && [ $(( $(date +%s) - $(cat "$1") )) -lt "$RETRY_REFUSED" ]; }
 # A device in deep sleep is off the network; find out in 2 seconds instead of waiting on adb.
 reachable() { timeout 2 bash -c ": < /dev/tcp/$1/$2" 2>/dev/null; }
-# For the phone page and Home Assistant: reachable (1/0), helper running (1/0/-), boot time, check time.
-status() { echo "$2 $3 $4 $(date +%s)" > "$STATE/$1.status"; }
+# For the phone page and Home Assistant: reachable (1/0), helper running (1/0/-), boot time, check time,
+# then if watched: wakefulness (Awake, Asleep, Dreaming = screensaver), app in front, its PlaybackState.
+status() { echo "$2 $3 $4 $(date +%s) ${5:--} ${6:--} ${7:--}" > "$STATE/$1.status"; }
+# remote.py touches <ip>.wanted whenever someone asks for the status.
+watched() { [ -n "$(find "$STATE/$1.wanted" -mmin -2 2>/dev/null)" ]; }
+# Device side: the resumed app, then the playback state of its media session, if it has one.
+READ_STATE='app=$(dumpsys activity activities | sed -n "s/.*mResumedActivity: ActivityRecord{[^ ]* [^ ]* \([^/ ]*\).*/\1/p" | head -1)
+  play=; [ -n "$app" ] && play=$(dumpsys media_session | grep -A 100 "Sessions Stack" | grep -A 100 "package=$app\$" | grep -m 1 -o "state=PlaybackState {state=[0-9]*" | grep -o "[0-9]*\$")
+  echo wake=$(dumpsys power | sed -n "s/^ *mWakefulness=//p" | head -1) app=$app play=$play'
 field() { echo "$probe" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
 # A full check is due when the helper should run but doesn't, settings were saved, or every INTERVAL.
 # No rules (e.g. the minimal preset) means no helper is wanted.
@@ -56,11 +65,12 @@ check() { # <ip> <ip:port>
   esac
 
   # One round trip: the boot id changes on every boot.
-  probe=$(adb -s "$dev" shell 'echo boot=$(cat /proc/sys/kernel/random/boot_id) done=$(getprop sys.boot_completed) up=$(cut -d. -f1 /proc/uptime) pid=$(pidof homeredirect)' 2>/dev/null | tr -d '\r')
+  read_state=; watched "$ip" && read_state="; $READ_STATE"
+  probe=$(adb -s "$dev" shell 'echo boot=$(cat /proc/sys/kernel/random/boot_id) done=$(getprop sys.boot_completed) up=$(cut -d. -f1 /proc/uptime) pid=$(pidof homeredirect)'"$read_state" 2>/dev/null | tr -d '\r')
   boot=$(field boot); up=$(field up); pid=$(field pid)
   [ -n "$boot" ] && [ -n "$up" ] || return
   booted=$(( $(date +%s) - up ))
-  status "$ip" 1 "$([ -n "$pid" ] && echo 1 || echo 0)" "$booted"
+  status "$ip" 1 "$([ -n "$pid" ] && echo 1 || echo 0)" "$booted" "$(field wake)" "$(field app)" "$(field play)"
   if [ "$boot" != "$(cat "$STATE/$ip.boot" 2>/dev/null)" ]; then
     [ -f "$STATE/$ip.boot" ] && log "$ip: rebooted ${up}s ago"
     echo "$boot" > "$STATE/$ip.boot"
@@ -99,6 +109,12 @@ full() { # uses check's ip, dev and booted
     "$APP/apps.sh" "$dev" 2>&1 | while read -r line; do log "$ip: $line"; done && echo "$sum" > "$STATE/$ip.apps"
   fi
 
+  # Screensaver timing, if Aerial Views is managed: set when it changes (and once after the container starts).
+  sum=$(bash -c '. "$0/lib.sh" "$1" && case " $APPS " in *" aerialviews "*) echo "$SCREENSAVER_START_MIN $SCREENSAVER_RUN_SEC" ;; esac' "$APP" "$dev" 2>/dev/null)
+  if [ -n "$sum" ] && [ "$sum" != "$(cat "$STATE/$ip.timing" 2>/dev/null)" ]; then
+    "$APP/screensaver.sh" "$dev" timing 2>&1 | while read -r line; do log "$line"; done && echo "$sum" > "$STATE/$ip.timing"
+  fi
+
   # Rules from the settings; none (e.g. the minimal preset) means no helper.
   rules="$STATE/$ip.rules"
   "$APP/homeredirect/homeredirect.sh" "$dev" rules > "$rules" || { log "$ip: can't build rules, check the settings"; return; }
@@ -123,7 +139,7 @@ full() { # uses check's ip, dev and booted
   sleep 3
   if running "$dev"; then
     rm -f "$STATE/$ip.refused"
-    status "$ip" 1 1 "$booted"
+    status "$ip" 1 1 "$booted" "$(field wake)" "$(field app)" "$(field play)"
     log "$ip: started helper, $(( $(date +%s) - booted ))s after boot"
   else
     date +%s > "$STATE/$ip.refused"

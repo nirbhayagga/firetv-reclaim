@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Aerial Views as the screensaver, set to what each device's screen can show, plus your own media.
 # Settings are in firetv.conf (SCREENSAVER_*, MEDIA_RESERVE_MB).
-# Usage: ./screensaver.sh <device-ip>[:port] apply|media|restore
+# Usage: ./screensaver.sh <device-ip>[:port] apply|timing|media|restore
 #   apply    make Aerial Views the screensaver, set its timing, and import its settings: sources and
 #            video quality for this screen
+#   timing   only set when it starts and when the device sleeps (SCREENSAVER_START_MIN, SCREENSAVER_RUN_SEC)
 #   media    copy media/all/ and media/<ip>/ to the device's Screensaver folder
 #   restore  switch back to Amazon's screensaver and Fire OS's timing
 set -euo pipefail
-. "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port] apply|media|restore}"
+. "$(dirname "$0")/lib.sh" "${1:?usage: $0 <device-ip>[:port] apply|timing|media|restore}"
 
 PKG=com.neilturner.aerialviews
 AERIAL=$PKG/.ui.screensaver.DreamActivity
@@ -18,13 +19,24 @@ q() { printf "'%s'" "${1//\'/\'\\\'\'}"; } # quote a path for the device shell
 
 # Fire OS 7.6 also reads contextual_screen_off_timeout, and 8.1's Ambient Experience overrides the
 # screensaver unless it's off (both from Aerial Views' docs); Fire OS 6 ignores them.
-set_screensaver() { # <component> <start ms> <sleep ms, -1 never> <ambient 0|1>
+set_screensaver() { # <component> <ambient 0|1>
   for k in screensaver_components screensaver_default_component; do run settings put secure "$k" "$1"; done
   run settings put secure screensaver_enabled 1
-  run settings put system screen_off_timeout "$2"
-  run settings put secure contextual_screen_off_timeout "$2"
-  run settings put secure sleep_timeout "$3"
-  run settings put secure amazon_ambient_enabled "$4"
+  run settings put secure amazon_ambient_enabled "$2"
+}
+set_timing() { # <start ms> <sleep ms, -1 never>
+  run settings put system screen_off_timeout "$1"
+  run settings put secure contextual_screen_off_timeout "$1"
+  run settings put secure sleep_timeout "$2"
+}
+
+# The screensaver starts after SCREENSAVER_START_MIN idle; the device sleeps SCREENSAVER_RUN_SEC later.
+timing() {
+  local sleep_ms=-1
+  ((SCREENSAVER_RUN_SEC > 0)) && sleep_ms=$(((SCREENSAVER_START_MIN * 60 + SCREENSAVER_RUN_SEC) * 1000))
+  set_timing $((SCREENSAVER_START_MIN * 60000)) "$sleep_ms"
+  echo "$IP: screensaver starts after ${SCREENSAVER_START_MIN} min idle, then the device sleeps after $(
+    ((SCREENSAVER_RUN_SEC > 0)) && echo "${SCREENSAVER_RUN_SEC} s" || echo never)"
 }
 
 # The largest display mode, HDR types and hardware HEVC, from DisplayCaps in the helper dex.
@@ -80,7 +92,7 @@ import_settings() {
 
 apply() {
   run pm path $PKG >/dev/null || { echo "$IP: Aerial Views isn't installed (add aerialviews to APPS)"; exit 1; }
-  local caps tmp sleep_ms=-1
+  local caps tmp
   caps=$(caps)
   tmp=$(mktemp)
   settings_file "$caps" > "$tmp"
@@ -89,10 +101,8 @@ apply() {
   rm -f "$tmp"
   run pm grant $PKG android.permission.READ_EXTERNAL_STORAGE || true
   run mkdir -p "$DIR"
-  ((SCREENSAVER_RUN_SEC > 0)) && sleep_ms=$(((SCREENSAVER_START_MIN * 60 + SCREENSAVER_RUN_SEC) * 1000))
-  set_screensaver "$AERIAL" $((SCREENSAVER_START_MIN * 60000)) "$sleep_ms" 0
-  echo "$IP: starts after ${SCREENSAVER_START_MIN} min idle, then the device sleeps after $(
-    ((SCREENSAVER_RUN_SEC > 0)) && echo "${SCREENSAVER_RUN_SEC} s" || echo never)"
+  set_screensaver "$AERIAL" 0
+  timing
   if [[ "$(import_settings)" == *imported* ]]; then
     run rm -f "$SETTINGS"
     echo "$IP: Aerial Views is the screensaver, settings imported"
@@ -137,7 +147,8 @@ media() {
 connect
 case "${2:-}" in
   apply) apply ;;
+  timing) timing ;;
   media) media ;;
-  restore) set_screensaver "$AMAZON" 300000 840000 1; echo "$IP: Amazon's screensaver and Fire OS timing are back" ;;
-  *) echo "usage: $0 <device-ip>[:port] apply|media|restore"; exit 1 ;;
+  restore) set_screensaver "$AMAZON" 1; set_timing 300000 840000; echo "$IP: Amazon's screensaver and Fire OS timing are back" ;;
+  *) echo "usage: $0 <device-ip>[:port] apply|timing|media|restore"; exit 1 ;;
 esac

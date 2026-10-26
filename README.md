@@ -126,6 +126,7 @@ One container looks after any number of devices in `DEVICES`. Every 10 seconds (
 
 - runs the full setup if the device hasn't been set up (set `SETUP: "0"` to turn this off)
 - installs and uninstalls apps when `APPS` or `REMOVE` change; removed apps are saved and come back if you take them out of `REMOVE`
+- sets the screensaver timing when `SCREENSAVER_START_MIN` or `SCREENSAVER_RUN_SEC` change (with Aerial Views in `APPS`)
 - pushes changed rules, which the helper picks up live, and new helper builds
 - copies your media when the `media/` folder changes
 
@@ -163,7 +164,7 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
 - **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
 - **PIN screen:** pairing needs Amazon's PIN screen app, which older versions of this debloat disabled. The page turns it back on when you press Pair, and so does the debloat.
 - **Stuck API:** Amazon's API server sometimes stops answering until it's restarted. The page restarts it over ADB and tries again, which takes about 10 seconds.
-- **Settings:** the Settings section shows whether the helper is running and when the TV last booted, and changes what the Home button and the app, Alexa and Live TV buttons open, and which catalog apps are installed or removed. Saving writes the device's `firetv-<ip>.conf`, and the watchdog applies it within seconds, or when the TV is next on. Apply again re-applies everything now.
+- **Settings:** the Settings section shows whether the helper is running and when the TV last booted, and changes what the Home button and the app, Alexa and Live TV buttons open, which catalog apps are installed or removed, and when the screensaver starts and the TV sleeps. Saving writes the device's `firetv-<ip>.conf`, and the watchdog applies it within seconds, or when the TV is next on. Apply again re-applies everything now.
 - **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key; otherwise it sends a normal Enter.
 - **As an app:** the page can be installed on a phone's home screen and opens without the browser bars. Chrome on Android installs it only from an HTTPS address, e.g. through your reverse proxy with a certificate; from plain `http://`, Add to Home screen makes a shortcut that opens a normal browser tab. On an iPhone, use Share > Add to Home Screen.
 - **What it can do:** type, press the keys listed above and open apps, the same as someone holding the remote, and change the settings above. It can't run commands on the TVs; text is quoted, keys come from a fixed list, and app names and settings are checked against the catalog.
@@ -199,7 +200,13 @@ rest_command:
 
 Then, e.g., `rest_command.firetv_launch` with `device: "192.168.1.50:5555"` and `app: org.jellyfin.androidtv`.
 
-Settings have requests of their own: `/settings` returns a device's settings, its health and the choices (`"choices": false` skips reading the TV's apps), `/settings/save` takes any of `home_app`, `buttons`, `apps` and `remove`, and `/settings/apply` applies everything again. The [ha-firetv-local](https://github.com/nirbhayagga/ha-firetv-local) integration for Home Assistant uses them: give it the watchdog's address in its options, and the settings show up as selects, switches and a button next to the TV's media player.
+Settings have requests of their own:
+
+- `/settings` returns a device's settings, its status and the choices (`"choices": false` skips reading the TV's apps). The status says whether the TV is reachable and running the helper, and when it booted. For two minutes after each request, the watchdog also reads whether the screen is on (or showing the screensaver), the app in front and whether it's playing, so whoever is asking gets those too.
+- `/settings/save` takes any of `home_app`, `buttons`, `apps`, `remove`, `screensaver_start_min` and `screensaver_run_sec`.
+- `/settings/apply` applies everything again.
+
+The [ha-firetv-local](https://github.com/nirbhayagga/ha-firetv-local) integration for Home Assistant uses them: give it the watchdog's address in its options, and the settings show up as selects, switches and a button next to the TV's media player.
 
 ## Screensaver
 
@@ -312,7 +319,7 @@ Add them to the blocker as lists of your own (AdGuard Home: Filters > DNS blockl
 | `apps.conf` | app catalog: names, packages, sources |
 | `setup.sh` | full setup for one device |
 | `firetv-debloat.sh` | package lists and settings (`apply` / `restore`) |
-| `screensaver.sh` | Aerial Views settings and media copy (`apply` / `media` / `restore`) |
+| `screensaver.sh` | Aerial Views settings, timing and media copy (`apply` / `timing` / `media` / `restore`) |
 | `fetch_apks.py` | app download with checksum check |
 | `apps.sh` | installs and uninstalls apps to match `APPS` and `REMOVE` |
 | `lib.sh` | shared by the scripts: device address, adb, settings |

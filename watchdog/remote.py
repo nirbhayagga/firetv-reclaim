@@ -332,25 +332,48 @@ def pretty(name):
 
 
 def current_settings(device):
-    """HOME_APP, BUTTONS, APPS and REMOVE as the scripts see them: firetv.conf, preset, firetv-<ip>.conf."""
-    script = '. "$0/lib.sh" "$1" >/dev/null && printf "%s\\n" "$HOME_APP" "$BUTTONS" "$APPS" "$REMOVE"'
+    """The settings as the scripts see them: firetv.conf, preset, firetv-<ip>.conf."""
+    script = ('. "$0/lib.sh" "$1" >/dev/null && printf "%s\\n" "$HOME_APP" "$BUTTONS" "$APPS" "$REMOVE" '
+              '"$SCREENSAVER_START_MIN" "$SCREENSAVER_RUN_SEC"')
     res = subprocess.run(["bash", "-c", script, ROOT, device], capture_output=True, text=True, timeout=10)
     if res.returncode != 0:
         raise Failed("can't read the settings: " + (res.stderr or res.stdout).strip()[-200:])
-    home, buttons, apps, remove = (res.stdout.split("\n") + [""] * 4)[:4]
+    home, buttons, apps, remove, start, run = (res.stdout.split("\n") + [""] * 6)[:6]
     return {"home_app": home, "buttons": dict(b.split("=", 1) for b in buttons.split() if "=" in b),
-            "apps": apps.split(), "remove": remove.split()}
+            "apps": apps.split(), "remove": remove.split(),
+            "screensaver_start_min": int(start) if start.isdigit() else None,
+            "screensaver_run_sec": int(run) if run.isdigit() else None}
+
+
+# Android's PlaybackState: fast-forwarding, rewinding, buffering and connecting count as playing.
+PLAYBACK = {"2": "paused", "3": "playing", "4": "playing", "5": "playing", "6": "playing", "8": "playing"}
 
 
 def watchdog_status(ip):
-    """What watchdog.sh last saw: reachable, helper running, boot and check times."""
+    """What watchdog.sh last saw: reachable, helper running, boot and check times, and while someone
+    is watching, the screen (on, screensaver, off), the app in front and whether it's playing."""
     try:
         with open(os.path.join(STATE, ip + ".status")) as f:
-            reachable, helper, booted, checked = f.read().split()
+            fields = f.read().split()
+        reachable, helper, booted, checked = fields[:4]
     except (OSError, ValueError):
         return None
-    return {"reachable": reachable == "1", "helper": {"1": True, "0": False}.get(helper),
-            "booted": int(booted) if booted.isdigit() else None, "checked": int(checked)}
+    status = {"reachable": reachable == "1", "helper": {"1": True, "0": False}.get(helper),
+              "booted": int(booted) if booted.isdigit() else None, "checked": int(checked)}
+    wake, app, play = (fields[4:] + ["-"] * 3)[:3]
+    if wake != "-":
+        status["screen"] = {"Awake": "on", "Dreaming": "screensaver"}.get(wake, "off")
+        status["app"] = None if app == "-" else app
+        status["playback"] = PLAYBACK.get(play, "idle")
+    return status
+
+
+def watching(ip):
+    """Has watchdog.sh read the screen, app and playback state for the next two minutes."""
+    os.makedirs(STATE, exist_ok=True)
+    path = os.path.join(STATE, ip + ".wanted")
+    open(path, "a").close()
+    os.utime(path)
 
 
 def choices(device, settings):
@@ -411,6 +434,13 @@ def save_settings(device, req):
                 if n not in apps or not apps[n][1].startswith(allowed):
                     raise Failed("%s isn't an app that can be %s here" % (n, "installed" if key == "APPS" else "removed"))
             new[key] = " ".join(names)
+    for key, field, low, high in (("SCREENSAVER_START_MIN", "screensaver_start_min", 1, 240),
+                                  ("SCREENSAVER_RUN_SEC", "screensaver_run_sec", 0, 3600)):
+        if field in req:
+            value = req[field]
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise Failed("%s must be a whole number from %d to %d" % (field, low, high))
+            new[key] = str(value)
     for value in [new.get("HOME_APP", ""), *new.get("BUTTONS", "").replace("=", " ").split()]:
         if value and not TARGET.fullmatch(value):
             raise Failed("%s isn't an app, package or key:<KEYCODE>" % value)
@@ -420,10 +450,14 @@ def save_settings(device, req):
         raise Failed("%s opens on Home; choose another Home app first" % pretty(home))
 
     was = {"HOME_APP": current["home_app"], "BUTTONS": current["buttons"],
-           "APPS": set(current["apps"]), "REMOVE": set(current["remove"])}
+           "APPS": set(current["apps"]), "REMOVE": set(current["remove"]),
+           "SCREENSAVER_START_MIN": str(current["screensaver_start_min"]),
+           "SCREENSAVER_RUN_SEC": str(current["screensaver_run_sec"])}
     now = {"HOME_APP": new.get("HOME_APP"), "APPS": set(new.get("APPS", "").split()),
            "REMOVE": set(new.get("REMOVE", "").split()),
-           "BUTTONS": dict(b.split("=", 1) for b in new.get("BUTTONS", "").split())}
+           "BUTTONS": dict(b.split("=", 1) for b in new.get("BUTTONS", "").split()),
+           "SCREENSAVER_START_MIN": new.get("SCREENSAVER_START_MIN"),
+           "SCREENSAVER_RUN_SEC": new.get("SCREENSAVER_RUN_SEC")}
     changed = {k: v for k, v in new.items() if now[k] != was[k]}
     if changed:
         write_conf(device.split(":")[0], changed)
@@ -565,6 +599,7 @@ def handle(path, device, req):
             apps.sort(key=lambda a: a["name"].lower())
         return {"apps": apps}
     if path == "/settings":
+        watching(api.ip)
         settings = current_settings(device)
         reply = {"settings": settings, "status": watchdog_status(api.ip)}
         if req.get("choices", True):
@@ -686,6 +721,7 @@ select, textarea, input, button { font: inherit; color: inherit; background: var
 select, textarea { width: 100%; padding: 10px; }
 textarea { min-height: 88px; resize: vertical; margin-top: 10px; }
 input[type=text] { padding: 10px; width: 7em; text-align: center; letter-spacing: .2em; }
+input[type=number] { padding: 8px; width: 5em; }
 .row { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
 button { padding: 12px; flex: 1; min-height: 48px; touch-action: manipulation; }  /* quick taps don't zoom */
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -751,6 +787,11 @@ label.field { flex-direction: column; align-items: stretch; gap: 4px; margin-top
   <div class="checks" id="installs"></div>
   <h3>Remove</h3>
   <div class="checks" id="removes"></div>
+  <div id="screensaver">
+    <h3>Screensaver</h3>
+    <label>Starts after <input type="number" id="ss-start" min="1" max="240" inputmode="numeric"> min idle</label>
+    <label>The TV sleeps <input type="number" id="ss-run" min="0" max="3600" inputmode="numeric"> s later (0 = never)</label>
+  </div>
   <div class="row">
     <button type="button" class="primary" id="save">Save</button>
     <button type="button" id="reapply">Apply again</button>
@@ -840,6 +881,8 @@ function health(s, device) {
   if (!s.reachable) return "The TV is asleep or off. You can still change settings; they apply when it's back.";
   const parts = [s.helper === true ? "Home and buttons active" : s.helper === false ? "Helper not running"
                                    : "Another computer has the TV's ADB connection"];
+  if (s.screen) parts.push((s.screen === "on" && { playing: "Playing", paused: "Paused" }[s.playback])
+                           || { on: "Screen on", screensaver: "Screensaver", off: "Screen off" }[s.screen]);
   if (s.booted) parts.push("on since " + new Date(s.booted * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }));
   if (!device) parts.push("couldn't read its apps");
   return parts.join(" · ");
@@ -874,13 +917,21 @@ async function loadSettings() {
   }));
   checks($("installs"), choices.apps, settings.apps);
   checks($("removes"), choices.remove, settings.remove);
+  // The watchdog sets the timing only while it manages the screensaver (Aerial Views installed).
+  $("screensaver").hidden = !settings.apps.includes("aerialviews");
+  $("ss-start").value = settings.screensaver_start_min ?? "";
+  $("ss-run").value = settings.screensaver_run_sec ?? "";
 }
 $("settings").ontoggle = loadSettings;
 $("save").onclick = async () => {
   const picked = (id) => [...$(id).querySelectorAll("input:checked")].map((i) => i.value);
   const buttons = {};
   $("buttons").querySelectorAll("select").forEach((s) => { buttons[s.name] = s.value; });
-  await post("/settings/save", { home_app: $("home").value, buttons, apps: picked("installs"), remove: picked("removes") });
+  const body = { home_app: $("home").value, buttons, apps: picked("installs"), remove: picked("removes") };
+  if (!$("screensaver").hidden) {
+    Object.assign(body, { screensaver_start_min: $("ss-start").valueAsNumber, screensaver_run_sec: $("ss-run").valueAsNumber });
+  }
+  await post("/settings/save", body);
 };
 $("reapply").onclick = () => post("/settings/apply", {});
 let hiddenAt = 0;

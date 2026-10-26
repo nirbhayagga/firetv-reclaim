@@ -118,23 +118,24 @@ Needs Linux with `curl`, `unzip` and `python3`. `adb` is downloaded into `tools/
 
 Backups go to `backup/<ip>/` and a log of what changed to `logs/<ip>.log`.
 
-The helper stops when the device reboots or loses power. These TVs also reboot by themselves now and then: after a set number of sleeps, the firmware powers the TV off for real instead of suspending it, and the next power-on is a fresh boot. Run `homeredirect/homeredirect.sh <ip> start` to start it again, or use the Docker watchdog.
+The helper stops when the device reboots or loses power. These TVs also reboot by themselves now and then: after a set number of sleeps, the firmware powers the TV off for real instead of suspending it, and the next power-on is a fresh boot. Run `homeredirect/homeredirect.sh <ip> start` to start it again, or use the Docker watchdog, which does it within about 10 seconds of the TV coming back. Nothing on the TV itself can start it: the helper needs ADB, and Fire OS refuses ADB connections that come from the device.
 
 ### With Docker (homelab)
 
-One container looks after any number of devices. Every minute it checks each device in `DEVICES`:
+One container looks after any number of devices in `DEVICES`. Every 10 seconds (`FAST`) it checks that each device is up and running the helper, and starts the helper again after a reboot or power cut. Every minute (`INTERVAL`), right after a reboot, and when settings change, it also:
 
-- If the device hasn't been set up, it runs the full setup. Set `SETUP: "0"` to turn this off.
-- It starts the helper again after a reboot or power cut.
-- It pushes changed rules, which the helper picks up live, and new helper builds.
-- It copies your media when the `media/` folder changes.
-- With `REMOTE_PORT` set, it serves a phone remote page (see Phone remote).
+- runs the full setup if the device hasn't been set up (set `SETUP: "0"` to turn this off)
+- installs and uninstalls apps when `APPS` or `REMOVE` change; removed apps are saved and come back if you take them out of `REMOVE`
+- pushes changed rules, which the helper picks up live, and new helper builds
+- copies your media when the `media/` folder changes
+
+With `REMOTE_PORT` set, it also serves a phone remote page (see Phone remote).
 
 The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source. Copy `watchdog/docker-compose.yml` to the homelab, set `DEVICES`, then:
 
 ```sh
 docker compose up -d
-docker compose logs -f   # setup output, "started helper", "pushed ...", media copies, per device
+docker compose logs -f   # setup output, "rebooted", "started helper", "pushed ...", app and media changes, per device
 ```
 
 Folders next to the compose file:
@@ -142,11 +143,11 @@ Folders next to the compose file:
 | Folder | Holds |
 |---|---|
 | `adb/` | the container's ADB key; keep it, or every device asks to allow a new one |
-| `config/` | optional `firetv.conf`, `firetv-<ip>.conf`, `rules.conf`, `rules-<ip>.conf`, `presets/`; without them the image defaults are used |
+| `config/` | optional `firetv.conf`, `firetv-<ip>.conf`, `rules.conf`, `rules-<ip>.conf`, `presets/`; without them the image defaults are used. The phone page's Settings write `firetv-<ip>.conf` |
 | `media/` | your screensaver videos and photos (see Screensaver) |
 | `data/` | backups and logs from setup, downloaded apps |
 
-- **One ADB client at a time:** Fire OS accepts only one ADB client per device. The watchdog disconnects after each check, and the scripts disconnect when they finish. If a desktop session is connected, the watchdog skips that device for a cycle.
+- **One ADB client at a time:** Fire OS accepts only one ADB client per device. The watchdog disconnects after each check, and the scripts disconnect when they finish. If a desktop session is connected, the watchdog skips that device until it disconnects.
 - **Unsupported devices:** if the helper refuses to run on a device, e.g. an unported Fire OS version, the watchdog logs why and retries hourly instead of every minute. A failed setup is also retried hourly.
 - **Building from source:** with a clone of the repo, switch the compose file to its `build:` line, or run `docker build -f watchdog/Dockerfile .` from the repo root.
 
@@ -162,9 +163,10 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
 - **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
 - **PIN screen:** pairing needs Amazon's PIN screen app, which older versions of this debloat disabled. The page turns it back on when you press Pair, and so does the debloat.
 - **Stuck API:** Amazon's API server sometimes stops answering until it's restarted. The page restarts it over ADB and tries again, which takes about 10 seconds.
+- **Settings:** the Settings section shows whether the helper is running and when the TV last booted, and changes what the Home button and the app, Alexa and Live TV buttons open, and which catalog apps are installed or removed. Saving writes the device's `firetv-<ip>.conf`, and the watchdog applies it within seconds, or when the TV is next on. Apply again re-applies everything now.
 - **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key; otherwise it sends a normal Enter.
 - **As an app:** the page can be installed on a phone's home screen and opens without the browser bars. Chrome on Android installs it only from an HTTPS address, e.g. through your reverse proxy with a certificate; from plain `http://`, Add to Home screen makes a shortcut that opens a normal browser tab. On an iPhone, use Share > Add to Home Screen.
-- **What it can do:** type, press the keys listed above and open apps, the same as someone holding the remote. It can't run commands on the TVs; text is quoted, keys come from a fixed list, and app names are checked.
+- **What it can do:** type, press the keys listed above and open apps, the same as someone holding the remote, and change the settings above. It can't run commands on the TVs; text is quoted, keys come from a fixed list, and app names and settings are checked against the catalog.
 - **Access:** set `REMOTE_PASSWORD`; the browser asks for it once, with any user name. Without one, anyone who can reach the port can use the page, so keep it on your LAN or behind your reverse proxy's login. The password goes over plain HTTP, so it guards against people on your network, not against someone watching the traffic. Remove `REMOTE_PORT` to turn the page off.
 - **Other websites:** the page only takes JSON from its own address, so a website someone opens on your network can't send keys through it.
 
@@ -196,6 +198,8 @@ rest_command:
 ```
 
 Then, e.g., `rest_command.firetv_launch` with `device: "192.168.1.50:5555"` and `app: org.jellyfin.androidtv`.
+
+Settings have requests of their own: `/settings` returns a device's settings, its health and the choices (`"choices": false` skips reading the TV's apps), `/settings/save` takes any of `home_app`, `buttons`, `apps` and `remove`, and `/settings/apply` applies everything again. The [ha-firetv-local](https://github.com/nirbhayagga/ha-firetv-local) integration for Home Assistant uses them: give it the watchdog's address in its options, and the settings show up as selects, switches and a button next to the TV's media player.
 
 ## Screensaver
 
@@ -310,6 +314,7 @@ Add them to the blocker as lists of your own (AdGuard Home: Filters > DNS blockl
 | `firetv-debloat.sh` | package lists and settings (`apply` / `restore`) |
 | `screensaver.sh` | Aerial Views settings and media copy (`apply` / `media` / `restore`) |
 | `fetch_apks.py` | app download with checksum check |
+| `apps.sh` | installs and uninstalls apps to match `APPS` and `REMOVE` |
 | `lib.sh` | shared by the scripts: device address, adb, settings |
 | `homeredirect/` | helper and display probe source, build script, extra rules, control script |
 | `watchdog/` | homelab container (Dockerfile, compose file, loop script, phone remote) |

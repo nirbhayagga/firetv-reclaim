@@ -27,6 +27,24 @@ PORT = int(os.environ.get("REMOTE_PORT", "8080"))
 DEVICES = [d if ":" in d else d + ":5555" for d in os.environ.get("DEVICES", "").split()]
 PASSWORD = os.environ.get("REMOTE_PASSWORD", "")  # asked by the browser once, with any user name
 MAX_TEXT = 1000
+ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+
+# Lets phones install the page as an app. Paths are relative, so they work behind a proxy too.
+MANIFEST = {
+    "name": "Fire TV remote",
+    "short_name": "TV remote",
+    "start_url": ".",
+    "scope": ".",
+    "display": "standalone",
+    "background_color": "#2f6fdb",
+    "theme_color": "#2f6fdb",
+    "icons": [
+        {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
+        {"src": "maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ],
+}
+ICON_FILES = {"/icon-192.png", "/icon-512.png", "/maskable-512.png", "/apple-touch-icon.png"}
 
 
 class Failed(Exception):
@@ -387,16 +405,17 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        # The manifest and icons don't need the password: phones fetch them without it
+        if self.path == "/manifest.webmanifest":
+            return self.send(200, "application/manifest+json", json.dumps(MANIFEST).encode())
+        if self.path in ICON_FILES:
+            with open(os.path.join(ICONS, self.path[1:]), "rb") as f:
+                return self.send(200, "image/png", f.read(), cache=True)
         if not self.allowed():
             return
         if self.path != "/":
             return self.reply(404, {"error": "not found"})
-        body = PAGE.replace("__DEVICES__", json.dumps(DEVICES)).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self.send(200, "text/html; charset=utf-8", PAGE.replace("__DEVICES__", json.dumps(DEVICES)).encode())
 
     def do_POST(self):
         if not self.allowed():
@@ -426,10 +445,14 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, result)
 
     def reply(self, code, data):
-        body = json.dumps(data).encode()
+        self.send(code, "application/json", json.dumps(data).encode())
+
+    def send(self, code, content_type, body, cache=False):
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if cache:
+            self.send_header("Cache-Control", "max-age=86400")
         self.end_headers()
         self.wfile.write(body)
 
@@ -440,6 +463,11 @@ class Handler(BaseHTTPRequestHandler):
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151515" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <title>Fire TV remote</title>
 <style>
 :root { --bg: #f6f6f4; --fg: #1b1b1b; --muted: #6b6b6b; --card: #fff; --line: #d9d9d4; --accent: #2f6fdb; }
@@ -457,12 +485,13 @@ select, textarea { width: 100%; padding: 10px; }
 textarea { min-height: 88px; resize: vertical; margin-top: 10px; }
 input[type=text] { padding: 10px; width: 7em; text-align: center; letter-spacing: .2em; }
 .row { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
-button { padding: 12px; flex: 1; min-height: 48px; }
+button { padding: 12px; flex: 1; min-height: 48px; touch-action: manipulation; }  /* quick taps don't zoom */
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.link { flex: 0; background: none; border: none; color: var(--accent); padding: 4px; min-height: 0; }
 label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 .muted { color: var(--muted); font-size: .9rem; }
-.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 16px; }
+.pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 16px;
+       user-select: none; -webkit-user-select: none; }
 .apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
 .apps button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px;
                font-size: .85rem; overflow-wrap: anywhere; }
@@ -581,6 +610,11 @@ $("pair").onclick = async () => { if (await post("/pair/start", {})) { $("pinrow
 $("verify").onclick = async () => { if (await post("/pair/verify", { pin: $("pin").value })) refresh(); };
 $("forget").onclick = async () => { await post("/pair/forget", {}); refresh(); };
 $("device").onchange = () => { $("text").value = ""; refresh(); };
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {  // an installed app stays open in the background
+  if (document.hidden) hiddenAt = Date.now();
+  else if (Date.now() - hiddenAt > 60000) refresh();
+});
 refresh();
 </script>
 </body></html>

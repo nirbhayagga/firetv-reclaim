@@ -18,5 +18,6 @@ COPY presets/ /app/presets/
 COPY homeredirect/homeredirect.sh homeredirect/rules.conf /app/homeredirect/
 COPY --from=dex /src/homeredirect/homeredirect.dex /app/homeredirect/
 COPY watchdog/watchdog.sh watchdog/remote.py /app/watchdog/
+COPY watchdog/icons/*.png /app/watchdog/icons/
 ENV ADB=/usr/bin/adb CONFIG_DIR=/config MEDIA=/media DATA=/data
 ENTRYPOINT ["/bin/sh", "/app/watchdog/watchdog.sh"]

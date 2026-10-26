@@ -12,5 +12,6 @@
 !fetch_apks.py
 !watchdog/watchdog.sh
 !watchdog/remote.py
+!watchdog/icons/
 !apps.conf
 !presets/

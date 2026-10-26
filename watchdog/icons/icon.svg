@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- The remote's navigation ring. Full-bleed, with the ring inside the maskable safe zone
+       (radius 205); icon-*.png round the corners, maskable-512.png and apple-touch-icon.png don't. -->
+  <rect width="512" height="512" fill="#2f6fdb"/>
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#fff" stroke-width="40"/>
+  <circle cx="256" cy="256" r="50" fill="#fff"/>
+  <g fill="#fff">
+    <path d="M256 150 l-24 26 h48 z"/>
+    <path d="M256 362 l-24 -26 h48 z"/>
+    <path d="M150 256 l26 -24 v48 z"/>
+    <path d="M362 256 l-26 -24 v48 z"/>
+  </g>
+</svg>

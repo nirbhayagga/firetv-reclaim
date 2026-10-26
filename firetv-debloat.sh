@@ -8,20 +8,9 @@ set -u
 . "$(dirname "$0")/lib.sh" "${2:?usage: $0 apply|restore <tv-ip>[:port]}"
 
 LOG="$DATA/logs/$IP.log"
-SAVED="$DATA/backup/$IP/apks" # APKs of the apps this uninstalls, for restore
 mkdir -p "$DATA/logs"
 sh() { a shell "$@"; }
 connect
-
-# Copies an app's APK files (base and splits) into the backup before it's uninstalled.
-save_apks() {
-  local dir="$SAVED/$1" path
-  [[ -n "$(ls "$dir"/*.apk 2>/dev/null)" ]] && return 0
-  mkdir -p "$dir"
-  for path in $(run pm path "$1" | sed 's/^package://'); do
-    a pull "$path" "$dir/" >/dev/null 2>&1 || { rm -rf "$dir"; return 1; }
-  done
-}
 
 # Lists built on a Fire OS 6.7 Toshiba TV; Fire OS 7/8 packages cross-checked against the lists in
 # dumbtv (github.com/humblemuzzu/dumbtv) and cleanyourtv (github.com/Gathin23/cleanyourtv), both MIT.
@@ -125,6 +114,7 @@ case "${1:-}" in
       fi
       printf '%s\t%s (APKs saved)\n' "$p" "$(sh pm uninstall "$p" 2>&1 | tr -d '\r')" | tee -a "$LOG"
     done
+    run "echo '$REMOVE' > $REMOVE_LIST"
     ;;
   restore)
     for p in "${DISABLE[@]}" "${ALEXA_PKGS[@]}"; do sh pm enable "$p"; done

@@ -93,6 +93,12 @@ full() { # uses check's ip, dev and booted
     fi
   fi
 
+  # Apps: install and uninstall when APPS or REMOVE change (and once after the container starts).
+  sum=$(bash -c '. "$0/lib.sh" "$1" && echo "$APPS|$REMOVE"' "$APP" "$dev" 2>/dev/null | md5sum | cut -c1-32)
+  if [ "$sum" != "$(cat "$STATE/$ip.apps" 2>/dev/null)" ]; then
+    "$APP/apps.sh" "$dev" 2>&1 | while read -r line; do log "$ip: $line"; done && echo "$sum" > "$STATE/$ip.apps"
+  fi
+
   # Rules from the settings; none (e.g. the minimal preset) means no helper.
   rules="$STATE/$ip.rules"
   "$APP/homeredirect/homeredirect.sh" "$dev" rules > "$rules" || { log "$ip: can't build rules, check the settings"; return; }

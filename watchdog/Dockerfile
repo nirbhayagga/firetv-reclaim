@@ -13,7 +13,7 @@ RUN homeredirect/build.sh
 # The scripts keep the repo layout under /app, so setup.sh works the same as from a clone.
 FROM alpine:3.22
 RUN apk add --no-cache android-tools bash python3
-COPY setup.sh firetv-debloat.sh screensaver.sh lib.sh firetv.conf apps.conf fetch_apks.py /app/
+COPY setup.sh apps.sh firetv-debloat.sh screensaver.sh lib.sh firetv.conf apps.conf fetch_apks.py /app/
 COPY presets/ /app/presets/
 COPY homeredirect/homeredirect.sh homeredirect/rules.conf /app/homeredirect/
 COPY --from=dex /src/homeredirect/homeredirect.dex /app/homeredirect/

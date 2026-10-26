@@ -5,6 +5,7 @@
 !homeredirect/src/
 !homeredirect/stubs/
 !setup.sh
+!apps.sh
 !firetv-debloat.sh
 !screensaver.sh
 !lib.sh

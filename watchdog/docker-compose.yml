@@ -16,6 +16,6 @@ services:
       - "8080:8080"   # keep it on the LAN, or behind your proxy's login: anyone who opens it can type on the TVs
     volumes:
       - ./adb:/root/.android   # ADB key: allow it once on each device when it first connects
-      - ./config:/config:ro    # optional firetv.conf, firetv-<ip>.conf, rules.conf, rules-<ip>.conf
+      - ./config:/config       # optional firetv.conf, firetv-<ip>.conf, rules.conf, rules-<ip>.conf; the phone page's Settings write firetv-<ip>.conf
       - ./media:/media:ro      # your screensaver videos/photos: all/ for every device, <ip>/ for one
       - ./data:/data           # backups and logs from setup, downloaded apps

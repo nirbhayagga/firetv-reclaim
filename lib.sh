@@ -40,6 +40,34 @@ free_mb() { a shell df /data | tr -d '\r' | awk 'END { print int($4 / 1024) }'; 
 keep() { [[ " $KEEP " == *" $1 "* ]]; }
 installed() { a shell pm path "$1" 2>/dev/null | grep -q package:; }
 
+SAVED="$DATA/backup/$IP/apks" # APKs of the apps REMOVE uninstalled, to put them back
+APPS_LIST=/data/local/tmp/firetv-reclaim.apps       # APPS and REMOVE as last applied, to tell
+REMOVE_LIST=/data/local/tmp/firetv-reclaim.removed  # which apps were taken out of them
+
+# Copies an app's APK files (base and splits) into the backup before it's uninstalled.
+save_apks() {
+  local dir="$SAVED/$1" path
+  [[ -n "$(ls "$dir"/*.apk 2>/dev/null)" ]] && return 0
+  mkdir -p "$dir"
+  for path in $(run pm path "$1" | sed 's/^package://'); do
+    a pull "$path" "$dir/" >/dev/null 2>&1 || { rm -rf "$dir"; return 1; }
+  done
+}
+
+# Downloads and installs apps.conf apps by name, then records APPS on the device.
+install_apps() { # <name>...
+  local list apks apk need
+  # shellcheck disable=SC2068 # names are words
+  list=$(python3 -I "$ROOT/fetch_apks.py" "$DATA/apks" "$(run getprop ro.product.cpu.abi)" $@) || return 1
+  mapfile -t apks <<< "$list"
+  need=$(( $(du -cm "${apks[@]}" | tail -1 | cut -f1) * 3 ))  # APK, its unpacked copy, headroom
+  (( need <= $(free_mb) )) || { echo "Need about $need MB free to install $*, the device has $(free_mb) MB"; return 1; }
+  for apk in "${apks[@]}"; do
+    # An app installed from the Appstore has a different signature, so it can't be replaced; keep going.
+    printf '%s: %s\n' "$(basename "$apk")" "$(a install -r "$apk" 2>&1 | tail -1)"
+  done
+}
+
 # Fire OS accepts one ADB client at a time; release the device on exit, unless the caller holds it.
 connect() {
   [[ "$(a get-state 2>/dev/null)" == device ]] && return

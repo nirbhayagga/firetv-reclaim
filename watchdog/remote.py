@@ -198,7 +198,10 @@ KEYS = {"backspace": "KEYCODE_DEL", "back": "KEYCODE_BACK", "home": "KEYCODE_HOM
 CLEAR = "KEYCODE_MOVE_END" + " KEYCODE_DEL" * 80
 # Display names for apps.conf names that don't capitalise into one.
 PRETTY = {"aerialviews": "Aerial Views", "disneyplus": "Disney+", "tvbro": "TV Bro", "youtube": "YouTube",
-          "smarttube": "SmartTube", "primevideo": "Prime Video", "appletv": "Apple TV"}
+          "smarttube": "SmartTube", "primevideo": "Prime Video", "appletv": "Apple TV", "vlc": "VLC",
+          "justplayer": "Just Player", "smarttwitch": "SmartTwitchTV", "materialfiles": "Material Files",
+          "immichframe": "ImmichFrame", "ltvlauncher": "LTV Launcher", "localsend": "LocalSend",
+          "keymapper": "Key Mapper", "airplay": "AirPlay receiver"}
 
 
 def run_adb(args, timeout):
@@ -297,6 +300,164 @@ def adb_launch(device, app):
         shell(device, "am start -n " + shlex.quote(app))
     else:
         shell(device, "monkey -p %s -c android.intent.category.LEANBACK_LAUNCHER 1" % shlex.quote(app))
+
+
+# --- Settings: what the Home and remote buttons open, and which apps are installed or removed ---
+
+BUTTON_NAMES = {"APP_1": "App button 1", "APP_2": "App button 2", "APP_3": "App button 3",
+                "APP_4": "App button 4", "SEARCH": "Alexa button", "LIVE_TV": "Live TV button"}
+BUTTON = re.compile(r"[A-Z][A-Z0-9_]{0,30}")
+TARGET = re.compile(r"[A-Za-z0-9_.:/-]{1,200}")  # also safe inside the quotes of the sourced settings file
+INSTALLABLE = ("github:", "kodi", "vlc")  # apps.conf sources the watchdog can install
+
+
+def catalog():
+    """apps.conf: {name: (package or package/activity, source)}."""
+    apps = {}
+    with open(os.path.join(ROOT, "apps.conf")) as f:
+        for line in f:
+            cols = line.split()
+            if len(cols) >= 3 and not cols[0].startswith("#"):
+                apps[cols[0]] = (cols[1], cols[2])
+    return apps
+
+
+def pretty(name):
+    hdmi = re.fullmatch(r"key:TV_INPUT_HDMI_(\d)", name)
+    if hdmi:
+        return "HDMI " + hdmi.group(1)
+    if name.startswith("key:"):
+        return name[4:].replace("_", " ").title() + " key"
+    return PRETTY.get(name) or name[:1].upper() + name[1:]
+
+
+def current_settings(device):
+    """HOME_APP, BUTTONS, APPS and REMOVE as the scripts see them: firetv.conf, preset, firetv-<ip>.conf."""
+    script = '. "$0/lib.sh" "$1" >/dev/null && printf "%s\\n" "$HOME_APP" "$BUTTONS" "$APPS" "$REMOVE"'
+    res = subprocess.run(["bash", "-c", script, ROOT, device], capture_output=True, text=True, timeout=10)
+    if res.returncode != 0:
+        raise Failed("can't read the settings: " + (res.stderr or res.stdout).strip()[-200:])
+    home, buttons, apps, remove = (res.stdout.split("\n") + [""] * 4)[:4]
+    return {"home_app": home, "buttons": dict(b.split("=", 1) for b in buttons.split() if "=" in b),
+            "apps": apps.split(), "remove": remove.split()}
+
+
+def watchdog_status(ip):
+    """What watchdog.sh last saw: reachable, helper running, boot and check times."""
+    try:
+        with open(os.path.join(STATE, ip + ".status")) as f:
+            reachable, helper, booted, checked = f.read().split()
+    except (OSError, ValueError):
+        return None
+    return {"reachable": reachable == "1", "helper": {"1": True, "0": False}.get(helper),
+            "booted": int(booted) if booted.isdigit() else None, "checked": int(checked)}
+
+
+def choices(device, settings):
+    """What each setting can be set to; device details are left out while it can't be reached."""
+    apps = catalog()
+    by_package = {target.split("/")[0]: name for name, (target, _) in apps.items()}
+    try:
+        out = shell(device, "pm list packages; echo ---; dumpsys tv_input | grep -o 'hdmi_port=[0-9]*' | sort -u")
+        launchable = adb_apps(device)
+    except Failed:
+        out, launchable = None, []
+    packages = set(re.findall(r"^package:(\S+)", out.partition("---")[0], re.M)) if out else None
+    hdmi = sorted(set(re.findall(r"hdmi_port=(\d+)", out or "")), key=int)
+
+    targets = [{"value": "key:TV_INPUT_HDMI_" + n, "name": "HDMI " + n} for n in hdmi]
+    for app in launchable:
+        if app["name"].startswith("HDMI"):  # launcher shortcuts to the inputs; the keys above do the same
+            continue
+        package = app["id"].split("/")[0]
+        targets.append({"value": by_package.get(package, package), "name": app["name"]})
+    used = [settings["home_app"], *settings["buttons"].values()]
+    targets += [{"value": v, "name": pretty(v)} for v in used if v and v not in {t["value"] for t in targets}]
+    targets = list({t["value"]: t for t in targets}.values())
+
+    def installed(name):
+        return None if packages is None else apps[name][0].split("/")[0] in packages
+
+    buttons = [{"key": k, "name": n} for k, n in BUTTON_NAMES.items()]
+    buttons += [{"key": k, "name": k} for k in settings["buttons"] if k not in BUTTON_NAMES]
+    return {
+        "device": packages is not None,
+        "targets": targets,
+        "buttons": buttons,
+        "apps": [{"value": n, "name": pretty(n), "installed": installed(n)}
+                 for n, (_, source) in apps.items() if source.startswith(INSTALLABLE)],
+        # Preinstalled Appstore apps the device has, or that REMOVE already took off it
+        "remove": [{"value": n, "name": pretty(n), "installed": installed(n)}
+                   for n, (_, source) in apps.items() if source == "appstore"
+                   and (n in settings["remove"] or installed(n) is not False)],
+    }
+
+
+def save_settings(device, req):
+    """Writes the changed settings to firetv-<ip>.conf, where they win over firetv.conf and presets."""
+    current, apps = current_settings(device), catalog()
+    new = {}
+    if "home_app" in req:
+        new["HOME_APP"] = str(req["home_app"] or "")
+    if "buttons" in req:
+        buttons = req["buttons"] if isinstance(req["buttons"], dict) else {}
+        if not all(BUTTON.fullmatch(str(k)) for k in buttons):
+            raise Failed("bad button name")
+        new["BUTTONS"] = " ".join("%s=%s" % (k, v) for k, v in buttons.items() if v)
+    for key, field, allowed in (("APPS", "apps", INSTALLABLE), ("REMOVE", "remove", ("appstore",))):
+        if field in req:
+            names = list(dict.fromkeys(str(n) for n in req[field] or []))
+            for n in names:
+                if n not in apps or not apps[n][1].startswith(allowed):
+                    raise Failed("%s isn't an app that can be %s here" % (n, "installed" if key == "APPS" else "removed"))
+            new[key] = " ".join(names)
+    for value in [new.get("HOME_APP", ""), *new.get("BUTTONS", "").replace("=", " ").split()]:
+        if value and not TARGET.fullmatch(value):
+            raise Failed("%s isn't an app, package or key:<KEYCODE>" % value)
+    home = new.get("HOME_APP", current["home_app"])
+    if home and (home in set(current["apps"]) - set(new.get("APPS", " ".join(current["apps"])).split())
+                 or home in new.get("REMOVE", "").split()):
+        raise Failed("%s opens on Home; choose another Home app first" % pretty(home))
+
+    was = {"HOME_APP": current["home_app"], "BUTTONS": current["buttons"],
+           "APPS": set(current["apps"]), "REMOVE": set(current["remove"])}
+    now = {"HOME_APP": new.get("HOME_APP"), "APPS": set(new.get("APPS", "").split()),
+           "REMOVE": set(new.get("REMOVE", "").split()),
+           "BUTTONS": dict(b.split("=", 1) for b in new.get("BUTTONS", "").split())}
+    changed = {k: v for k, v in new.items() if now[k] != was[k]}
+    if changed:
+        write_conf(device.split(":")[0], changed)
+        request_apply(device)
+    return changed
+
+
+def write_conf(ip, values):
+    """Replaces the KEY="..." lines in firetv-<ip>.conf (or adds them), keeping everything else."""
+    path = os.path.join(CONFIG_DIR, "firetv-%s.conf" % ip)
+    try:
+        with open(path) as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        lines = ["# Settings for %s; the phone page's Settings change the lines below\n" % ip]
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    for key, value in values.items():
+        line = '%s="%s"\n' % (key, value)
+        at = [i for i, text in enumerate(lines) if text.lstrip().startswith(key + "=")]
+        if at:
+            lines[at[-1]] = line  # the last one is the one that counts
+        else:
+            lines.append(line)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.writelines(lines)
+    os.replace(tmp, path)
+
+
+def request_apply(device):
+    """Makes the watchdog's next quick check a full one, which applies the settings."""
+    os.makedirs(STATE, exist_ok=True)
+    open(os.path.join(STATE, device.split(":")[0] + ".apply"), "a").close()
 
 
 # --- Requests ---
@@ -403,6 +564,19 @@ def handle(path, device, req):
                     app["name"], app["icon"] = match["name"], match["icon"]
             apps.sort(key=lambda a: a["name"].lower())
         return {"apps": apps}
+    if path == "/settings":
+        settings = current_settings(device)
+        reply = {"settings": settings, "status": watchdog_status(api.ip)}
+        if req.get("choices", True):
+            reply["choices"] = choices(device, settings)
+        return reply
+    if path == "/settings/save":
+        changed = save_settings(device, req)
+        return {"note": "Saved; the watchdog applies it within %d seconds" % FAST if changed else "No changes",
+                "changed": sorted(changed)}
+    if path == "/settings/apply":
+        request_apply(device)
+        return {"note": "The watchdog applies the settings again within %d seconds" % FAST}
     if path == "/launch":
         app = str(req.get("id", ""))
         if not re.fullmatch(r"[\w.]+(/[\w.$]+)?", app):
@@ -525,6 +699,13 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
                font-size: .85rem; overflow-wrap: anywhere; }
 .apps img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; }
 #status { min-height: 1.4em; margin-top: 10px; color: var(--muted); }
+details { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 8px; }
+summary { font-weight: 600; padding: 8px 0; cursor: pointer; }
+h3 { font-size: .95rem; margin: 18px 0 6px; }
+label.field { flex-direction: column; align-items: stretch; gap: 4px; margin-top: 10px; color: var(--fg); }
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.checks label { color: var(--fg); }
+.checks small { color: var(--muted); }
 [hidden] { display: none !important; }
 </style></head>
 <body>
@@ -560,6 +741,21 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 <div id="status" role="status"></div>
 <h2>Apps</h2>
 <div class="apps" id="apps"><span class="muted">Loading...</span></div>
+<details id="settings">
+  <summary>Settings</summary>
+  <p id="health" class="muted"></p>
+  <label class="field">Home button opens <select id="home"></select></label>
+  <div id="buttons"></div>
+  <p class="muted">On the Toshiba remote, app buttons 1 to 4 are Netflix, Prime Video, HBO and PS Vue.</p>
+  <h3>Install</h3>
+  <div class="checks" id="installs"></div>
+  <h3>Remove</h3>
+  <div class="checks" id="removes"></div>
+  <div class="row">
+    <button type="button" class="primary" id="save">Save</button>
+    <button type="button" id="reapply">Apply again</button>
+  </div>
+</details>
 <script>
 const devices = __DEVICES__;
 const $ = (id) => document.getElementById(id);
@@ -637,7 +833,56 @@ document.querySelectorAll("[data-key]").forEach((b) => b.onclick = async () => {
 $("pair").onclick = async () => { if (await post("/pair/start", {})) { $("pinrow").hidden = false; $("pin").focus(); } };
 $("verify").onclick = async () => { if (await post("/pair/verify", { pin: $("pin").value })) refresh(); };
 $("forget").onclick = async () => { await post("/pair/forget", {}); refresh(); };
-$("device").onchange = () => { $("text").value = ""; refresh(); };
+$("device").onchange = () => { $("text").value = ""; refresh(); loadSettings(); };
+
+function health(s, device) {
+  if (!s) return "The watchdog hasn't checked this TV yet.";
+  if (!s.reachable) return "The TV is asleep or off. You can still change settings; they apply when it's back.";
+  const parts = [s.helper === true ? "Home and buttons active" : s.helper === false ? "Helper not running"
+                                   : "Another computer has the TV's ADB connection"];
+  if (s.booted) parts.push("on since " + new Date(s.booted * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }));
+  if (!device) parts.push("couldn't read its apps");
+  return parts.join(" · ");
+}
+function select(choices, value, stock) {
+  const s = document.createElement("select");
+  s.add(new Option(stock, ""));
+  for (const c of choices) s.add(new Option(c.name, c.value));
+  s.value = value || "";
+  return s;
+}
+function checks(box, choices, picked) {
+  box.replaceChildren(...choices.map((c) => {
+    const l = document.createElement("label");
+    l.append(Object.assign(document.createElement("input"), { type: "checkbox", value: c.value, checked: picked.includes(c.value) }), c.name);
+    if (c.installed) l.append(Object.assign(document.createElement("small"), { textContent: "installed" }));
+    return l;
+  }));
+}
+async function loadSettings() {
+  if (!$("settings").open) return;
+  $("health").textContent = "Loading...";
+  const data = await post("/settings", {}, true);
+  if (!data) { $("health").textContent = "Couldn't load the settings."; return; }
+  const { settings, choices } = data;
+  $("health").textContent = health(data.status, choices.device);
+  $("home").replaceWith(Object.assign(select(choices.targets, settings.home_app, "Amazon's home screen"), { id: "home" }));
+  $("buttons").replaceChildren(...choices.buttons.map((b) => {
+    const l = Object.assign(document.createElement("label"), { className: "field" });
+    l.append(b.name, Object.assign(select(choices.targets, settings.buttons[b.key], "What it normally does"), { name: b.key }));
+    return l;
+  }));
+  checks($("installs"), choices.apps, settings.apps);
+  checks($("removes"), choices.remove, settings.remove);
+}
+$("settings").ontoggle = loadSettings;
+$("save").onclick = async () => {
+  const picked = (id) => [...$(id).querySelectorAll("input:checked")].map((i) => i.value);
+  const buttons = {};
+  $("buttons").querySelectorAll("select").forEach((s) => { buttons[s.name] = s.value; });
+  await post("/settings/save", { home_app: $("home").value, buttons, apps: picked("installs"), remove: picked("removes") });
+};
+$("reapply").onclick = () => post("/settings/apply", {});
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {  // an installed app stays open in the background
   if (document.hidden) hiddenAt = Date.now();

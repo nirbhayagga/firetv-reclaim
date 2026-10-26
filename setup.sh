@@ -65,15 +65,9 @@ step "Debloating"
 if [[ -n "$APPS" ]]; then
   step "Installing apps: $APPS"
   # shellcheck disable=SC2086 # APPS is a list
-  list=$(python3 -I "$ROOT/fetch_apks.py" "$DATA/apks" "$ABI" $APPS)
-  mapfile -t apks <<< "$list"
-  need=$(( $(du -cm "${apks[@]}" | tail -1 | cut -f1) * 3 ))  # APK, its unpacked copy, headroom
-  (( need <= $(free_mb) )) || { echo "Need about $need MB free to install the apps, the device has $(free_mb) MB"; exit 1; }
-  for apk in "${apks[@]}"; do
-    # An app installed from the Appstore has a different signature, so it can't be replaced; keep going.
-    printf '%s: %s\n' "$(basename "$apk")" "$(a install -r "$apk" 2>&1 | tail -1)"
-  done
+  install_apps $APPS || exit 1
 fi
+run "echo '$APPS' > $APPS_LIST"
 
 if [[ -n "$APPSTORE" ]]; then
   step "Appstore apps: $APPSTORE"

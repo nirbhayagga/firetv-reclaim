@@ -116,7 +116,7 @@ apply() {
 # A setting's original value from setup's backup of the device, or the Fire OS default given.
 saved() { # <namespace> <key> <default>
   local v
-  v=$(sed -n "s/^$2=//p" "$DATA/backup/$IP/settings_$1.txt" 2>/dev/null | head -1)
+  v=$(tr -d '\r' < "$DATA/backup/$IP/settings_$1.txt" 2>/dev/null | sed -n "s/^$2=//p" | head -1)
   echo "${v:-$3}"
 }
 

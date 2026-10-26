@@ -96,7 +96,7 @@ check() { # <ip> <ip:port>
     echo "$boot" > "$STATE/$ip.boot"
     rm -f "$STATE/$ip.full"
   fi
-  [ "$(field done)" = 1 ] || return  # still booting
+  [ "$(field "done")" = 1 ] || return  # still booting
   due || return
   if [ -f "$STATE/$ip.apply" ]; then
     # Saved settings: try again what failed. "Apply again" (the file says all): forget what was applied.
@@ -107,6 +107,9 @@ check() { # <ip> <ip:port>
     fi
     rm -f "$STATE/$ip.apply"
   fi
+  # "Update apps": taken here, so a device that isn't set up yet doesn't get a full check every FAST seconds.
+  update=0
+  if [ -f "$STATE/$ip.update" ]; then rm -f "$STATE/$ip.update"; update=1; fi
   date +%s > "$STATE/$ip.full"
   full
 }
@@ -140,8 +143,7 @@ full() { # uses check's ip, dev, pid and booted
   # Apps: an update when asked for; installs and uninstalls when APPS or REMOVE change (and once after
   # the container starts). A failed install or download is tried again after RETRY_REFUSED, or when
   # settings are saved.
-  if [ -f "$STATE/$ip.update" ]; then
-    rm -f "$STATE/$ip.update"
+  if [ "$update" = 1 ]; then
     log "$ip: updating apps"
     "$APP/apps.sh" "$dev" update 2>&1 | while read -r line; do log "$ip: $line"; done
   fi

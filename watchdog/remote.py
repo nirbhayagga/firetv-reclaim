@@ -514,8 +514,10 @@ def request_apply(device, everything=False):
 
 def flag(device, name, content=""):
     os.makedirs(STATE, exist_ok=True)
-    with open(os.path.join(STATE, "%s.%s" % (device.split(":")[0], name)), "w") as f:
+    path = os.path.join(STATE, "%s.%s" % (device.split(":")[0], name))
+    with open(path + ".tmp", "w") as f:  # whole or absent: the watchdog may read it any moment
         f.write(content)
+    os.replace(path + ".tmp", path)
 
 
 # --- Requests ---
@@ -579,6 +581,8 @@ def handle(path, device, req):
         return {"note": note}
     if path == "/key":
         key = req.get("key")
+        if not isinstance(key, str):
+            raise Failed("unknown key")
         if key == "enter":
             if api.token and keyboard_open(api):
                 api.play_pause()
@@ -871,8 +875,10 @@ async function post(path, body, quiet) {
 }
 
 async function refresh() {
-  store.set("device", $("device").value);
+  const device = $("device").value;
+  store.set("device", device);
   const s = await post("/status", {}, true);
+  if (device !== $("device").value) return;  // switched TVs meanwhile; that load is on its way
   paired = !!(s && s.paired);
   $("pairing").textContent = paired ? "Paired: any text, live typing, app icons"
                                     : "Not paired: US keyboard characters only";
@@ -885,8 +891,10 @@ async function refresh() {
 
 async function loadApps() {
   const box = $("apps");
+  const device = $("device").value;
   box.replaceChildren(Object.assign(document.createElement("span"), { className: "muted", textContent: "Loading..." }));
   const data = await post("/apps", {}, true);
+  if (device !== $("device").value) return;
   box.replaceChildren();
   for (const app of (data && data.apps) || []) {
     const b = document.createElement("button");

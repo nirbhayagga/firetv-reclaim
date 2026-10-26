@@ -14,13 +14,13 @@ KILL_WATCHERS='for p in $(pidof logcat); do grep -q "notify callbacks" /proc/$p/
 
 # App names from apps.conf are turned into packages; everything else passes through.
 rules() {
-  local f when then b
+  local f when target b
   for f in "$CONFIG_DIR/rules-$IP.conf" "$HERE/rules-$IP.conf" "$CONFIG_DIR/rules.conf" "$HERE/rules.conf"; do
     [[ -f "$f" ]] || continue
-    while read -r when then _; do
+    while read -r when target _; do
       [[ -z "$when" || "$when" == \#* ]] && continue
       [[ "$when" == home || "$when" == key:* || "$when" == *\|* ]] || when=$(app_package "$when")
-      echo "$when $(app_target "$then")"
+      echo "$when $(app_target "$target")"
     done < "$f"
   done | awk '!seen[$0]++'
   [[ -n "${HOME_APP:-}" ]] && echo "home $(app_target "$HOME_APP")"

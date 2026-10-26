@@ -93,7 +93,8 @@ log "watching: ${DEVICES:?set DEVICES to the Fire TV IPs}"
 # Optional phone keyboard, a web page that types into the TVs (watchdog/remote.py).
 if [ -n "${REMOTE_PORT:-}" ]; then
   python3 "$APP/watchdog/remote.py" &
-  log "phone keyboard on port $REMOTE_PORT"
+  if [ -n "${REMOTE_PASSWORD:-}" ]; then log "phone keyboard on port $REMOTE_PORT"
+  else log "phone keyboard on port $REMOTE_PORT, without a password: anyone who can reach it can use it"; fi
 fi
 while true; do
   for d in $DEVICES; do

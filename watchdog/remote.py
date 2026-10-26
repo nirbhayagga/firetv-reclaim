@@ -3,16 +3,21 @@
 Started by watchdog.sh when REMOTE_PORT is set. Shares the container's ADB server with the watchdog,
 so it doesn't compete for the single network ADB client a Fire TV allows.
 """
+import base64
+import hmac
 import json
 import os
 import shlex
 import socket
 import subprocess
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 ADB = os.environ.get("ADB", "adb")
 PORT = int(os.environ.get("REMOTE_PORT", "8080"))
 DEVICES = [d if ":" in d else d + ":5555" for d in os.environ.get("DEVICES", "").split()]
+PASSWORD = os.environ.get("REMOTE_PASSWORD", "")  # asked by the browser once, with any user name
+MAX_TEXT = 1000
 # Keys the page can send besides enter and clear; anything else is refused.
 KEYS = {"backspace": "KEYCODE_DEL", "back": "KEYCODE_BACK", "home": "KEYCODE_HOME",
         "up": "KEYCODE_DPAD_UP", "down": "KEYCODE_DPAD_DOWN", "left": "KEYCODE_DPAD_LEFT",
@@ -60,7 +65,25 @@ def press_enter(device):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def allowed(self):
+        if not PASSWORD:
+            return True
+        auth = self.headers.get("Authorization", "")
+        try:
+            given = base64.b64decode(auth[6:]).decode().partition(":")[2] if auth.startswith("Basic ") else ""
+        except ValueError:
+            given = ""
+        if hmac.compare_digest(given.encode(), PASSWORD.encode()):
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Fire TV keyboard"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def do_GET(self):
+        if not self.allowed():
+            return
         if self.path != "/":
             return self.reply(404, {"error": "not found"})
         body = PAGE.replace("__DEVICES__", json.dumps(DEVICES)).encode()
@@ -71,8 +94,19 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if not self.allowed():
+            return
+        # Another site open in someone's browser can't send keys: it can only post forms (not JSON)
+        # without asking first, and cross-site requests carry a foreign Origin.
+        origin = self.headers.get("Origin")
+        if self.headers.get("Content-Type") != "application/json" or (
+                origin and urlsplit(origin).netloc != self.headers.get("Host")):
+            return self.reply(403, {"error": "refused"})
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            length = int(self.headers.get("Content-Length", 0))
+            if length > 4 * MAX_TEXT:
+                return self.reply(413, {"error": "too long"})
+            req = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             return self.reply(400, {"error": "bad request"})
         device = req.get("device")
@@ -82,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
         if error:
             return self.reply(503, {"error": error})
         if self.path == "/text":
-            note = type_text(device, str(req.get("text", "")))
+            note = type_text(device, str(req.get("text", ""))[:MAX_TEXT])
             if not (note or "").startswith("typing failed") and req.get("enter"):
                 note = press_enter(device) or note
         elif self.path == "/key" and req.get("key") == "enter":

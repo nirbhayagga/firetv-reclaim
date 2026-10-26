@@ -150,7 +150,9 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
 - It sends keys over the container's own ADB connection, so it doesn't take the single ADB slot from the watchdog.
 - **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key, which is Play/Pause on that keyboard; otherwise it sends a normal Enter.
 - **Characters:** only what's on a US keyboard. Accented letters and emoji are skipped, and the page says how many.
-- **Access:** anyone who can open the page can type on your TVs. Keep the port on your LAN, or put it behind your reverse proxy's login. Remove `REMOTE_PORT` to turn it off.
+- **What it can do:** type text and press the keys listed above, the same as someone holding the remote. It can't run commands on the TVs; text is quoted, and keys come from a fixed list.
+- **Access:** set `REMOTE_PASSWORD`; the browser asks for it once, with any user name. Without one, anyone who can reach the port can use the page, so keep it on your LAN or behind your reverse proxy's login. The password goes over plain HTTP, so it guards against people on your network, not against someone watching the traffic. Remove `REMOTE_PORT` to turn the page off.
+- **Other websites:** the page only takes JSON from its own address, so a website someone opens on your network can't send keys through it.
 
 ## Screensaver
 

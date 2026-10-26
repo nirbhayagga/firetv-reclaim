@@ -9,3 +9,5 @@ watchdog/adb/
 watchdog/config/
 watchdog/media/
 watchdog/data/
+remote/
+__pycache__/

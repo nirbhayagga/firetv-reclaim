@@ -1,67 +1,360 @@
-"""Phone keyboard for the Fire TVs: a small web page that types text into the focused field over ADB.
+"""Phone remote for the Fire TVs: type into the focused text box, press keys and open apps.
 
-Started by watchdog.sh when REMOTE_PORT is set. Shares the container's ADB server with the watchdog,
-so it doesn't compete for the single network ADB client a Fire TV allows.
+Once the page is paired with a device it uses Amazon's own remote API (the one the Fire TV app uses):
+any text including emoji, app names and icons, and no ADB connection. Before pairing, and for what the
+API can't do, it uses ADB through the container's ADB server, which it shares with the watchdog.
+Started by watchdog.sh when REMOTE_PORT is set.
 """
 import base64
 import hmac
+import http.client
 import json
 import os
+import re
 import shlex
 import socket
+import ssl
 import subprocess
+import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 ADB = os.environ.get("ADB", "adb")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # repo root, /app in the image
+TOKENS = os.path.join(os.environ.get("DATA", ROOT), "remote")  # pairing tokens, one <ip>.token per device
 PORT = int(os.environ.get("REMOTE_PORT", "8080"))
 DEVICES = [d if ":" in d else d + ":5555" for d in os.environ.get("DEVICES", "").split()]
 PASSWORD = os.environ.get("REMOTE_PASSWORD", "")  # asked by the browser once, with any user name
 MAX_TEXT = 1000
-# Keys the page can send besides enter and clear; anything else is refused.
+
+
+class Failed(Exception):
+    """A message for the page."""
+
+
+# --- Amazon's remote API ("Lightning"): HTTPS on 8080, started by a request to 8009 ---
+
+API_KEY = "0987654321"  # the same for every Fire TV
+TLS = ssl._create_unverified_context()  # the devices use self-signed certificates
+PAIRING_SCREEN = "com.amazon.storm.lightning.tutorial"  # shows the PIN; older debloats disabled it
+API_KEYS = {"up": "dpad_up", "down": "dpad_down", "left": "dpad_left", "right": "dpad_right",
+            "ok": "select", "back": "back", "home": "home"}
+
+
+class Api:
+    def __init__(self, device):
+        self.ip = device.split(":")[0]
+        self.token_file = os.path.join(TOKENS, self.ip + ".token")
+
+    @property
+    def token(self):
+        try:
+            with open(self.token_file) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def call(self, method, path, body=None, auth=True):
+        """Returns the parsed reply; starts the API first if it isn't listening."""
+        for attempt in (1, 2):
+            try:
+                return self._call(method, path, body, auth)
+            except ConnectionRefusedError:
+                if attempt == 2:
+                    raise Failed("the TV's remote API isn't answering")
+                self.wake()
+            except OSError as e:
+                raise Failed("can't reach the TV (off or asleep?): %s" % e)
+
+    def _call(self, method, path, body, auth):
+        headers = {"X-Api-Key": API_KEY, "Content-Type": "application/json; charset=utf-8"}
+        if auth:
+            headers["X-Client-Token"] = self.token
+        conn = http.client.HTTPSConnection(self.ip, 8080, timeout=8, context=TLS)
+        try:
+            conn.request(method, path, json.dumps(body, ensure_ascii=False).encode() if body is not None
+                         else b"", headers)
+            res = conn.getresponse()
+            raw = res.read()
+        finally:
+            conn.close()
+        try:
+            data = json.loads(raw) if raw else None
+        except ValueError:
+            data = raw.decode("utf-8", "replace")
+        if auth and res.status in (401, 403):
+            raise Failed("the TV no longer accepts this pairing; pair again")
+        if not 200 <= res.status < 300:
+            detail = data.get("description") if isinstance(data, dict) else data
+            raise Failed("the TV refused it (%d): %s" % (res.status, str(detail)[:200]))
+        return data
+
+    def wake(self):
+        req = urllib.request.Request("http://%s:8009/apps/FireTVRemote" % self.ip, data=b"", method="POST",
+                                     headers={"Content-Type": "text/plain"})
+        try:
+            urllib.request.urlopen(req, timeout=5).close()
+        except OSError as e:
+            raise Failed("can't reach the TV (off or asleep?): %s" % e)
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                socket.create_connection((self.ip, 8080), timeout=1).close()
+                return
+            except OSError:
+                time.sleep(0.5)
+        raise Failed("the TV's remote API didn't start")
+
+    def show_pin(self):
+        self.call("POST", "/v1/FireTV/pin/display", {"friendlyName": "firetv-reclaim"}, auth=False)
+
+    def verify(self, pin):
+        for _ in range(3):
+            token = (self.call("POST", "/v1/FireTV/pin/verify", {"pin": pin}, auth=False) or {}).get("description")
+            if token != "OK":  # "OK" means the token isn't ready yet
+                break
+            time.sleep(1)
+        if not token or token == "OK":
+            raise Failed("wrong PIN")
+        os.makedirs(TOKENS, exist_ok=True)
+        fd = os.open(self.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(token)
+
+    def keyboard(self):
+        """{"state": "hidden" | "visible" | "text", "text": ...}"""
+        return self.call("GET", "/v1/FireTV/keyboard") or {}
+
+    def set_text(self, text):  # replaces the field's text
+        self.call("POST", "/v1/FireTV/keyboard", {"text": text})
+
+    def key(self, name):
+        action = "/v1/FireTV?action=" + API_KEYS[name]
+        if name in ("home", "back"):
+            self.call("POST", action)
+        else:
+            self.call("POST", action, {"keyActionType": "keyDown"})
+            self.call("POST", action, {"keyActionType": "keyUp"})
+
+    def play_pause(self):  # also Next/Go on Amazon's on-screen keyboard
+        self.call("POST", "/v1/media?action=play")
+
+    def apps(self, installed_only=True):
+        """Amazon's list: Appstore apps only, and "isInstalled" can be out of date."""
+        data = self.call("GET", "/v1/FireTV/appsV2") or []
+        if isinstance(data, dict):
+            data = next((v for v in data.values() if isinstance(v, list)), [])
+        return sorted(({"name": a.get("name") or a["appId"], "id": a["appId"], "icon": a.get("tvIconArt") or ""}
+                       for a in data if a.get("appId") and not a.get("isShortcutApp")
+                       and (a.get("isInstalled") or not installed_only)),
+                      key=lambda a: a["name"].lower())
+
+    def launch(self, package):
+        self.call("POST", "/v1/FireTV/app/" + quote(package, safe=""))
+
+
+# --- ADB ---
+
 KEYS = {"backspace": "KEYCODE_DEL", "back": "KEYCODE_BACK", "home": "KEYCODE_HOME",
         "up": "KEYCODE_DPAD_UP", "down": "KEYCODE_DPAD_DOWN", "left": "KEYCODE_DPAD_LEFT",
         "right": "KEYCODE_DPAD_RIGHT", "ok": "KEYCODE_DPAD_CENTER", "playpause": "KEYCODE_MEDIA_PLAY_PAUSE"}
 CLEAR = "KEYCODE_MOVE_END" + " KEYCODE_DEL" * 80
+# Display names for apps.conf names that don't capitalise into one.
+PRETTY = {"aerialviews": "Aerial Views", "disneyplus": "Disney+", "tvbro": "TV Bro", "youtube": "YouTube",
+          "smarttube": "SmartTube", "primevideo": "Prime Video", "appletv": "Apple TV"}
+
+
+def run_adb(args, timeout):
+    try:
+        return subprocess.run([ADB, *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise Failed("the TV took too long to answer over ADB")
 
 
 def adb(device, *args, timeout=30):
-    return subprocess.run([ADB, "-s", device, *args], capture_output=True, text=True, timeout=timeout)
+    return run_adb(["-s", device, *args], timeout)
 
 
-def connect(device):
-    if adb(device, "get-state", timeout=5).stdout.strip() == "device":
-        return None
-    out = subprocess.run([ADB, "connect", device], capture_output=True, text=True, timeout=10).stdout
-    state = adb(device, "get-state", timeout=5)
-    if state.stdout.strip() == "device":
-        return None
-    if "unauthorized" in out + state.stderr:
-        return "allow USB debugging on the TV screen first"
-    return "can't reach " + device + " (off, asleep or another computer has ADB)"
+def shell(device, command):
+    """Runs a device shell command, connecting first."""
+    if adb(device, "get-state", timeout=5).stdout.strip() != "device":
+        out = run_adb(["connect", device], 10).stdout
+        state = adb(device, "get-state", timeout=5)
+        if state.stdout.strip() != "device":
+            if "unauthorized" in out + state.stderr:
+                raise Failed("allow USB debugging on the TV screen first")
+            raise Failed("can't reach %s over ADB (off, asleep or another computer has ADB)" % device)
+    res = adb(device, "shell", command)
+    if res.returncode != 0 or "Exception" in res.stdout + res.stderr:
+        raise Failed("the TV refused it: " + (res.stderr or res.stdout).strip()[-200:])
+    return res.stdout
 
 
-def type_text(device, text):
+def adb_type(device, text):
     # `input text` only knows the characters on a US keyboard, and reads %s as a space.
     typable = "".join(c for c in text if " " <= c <= "~")
-    skipped = len(text) - len(typable)
     if typable:
-        res = adb(device, "shell", "input text " + shlex.quote(typable.replace(" ", "%s")))
-        if res.returncode != 0 or "Exception" in res.stdout + res.stderr:
-            return "typing failed: " + (res.stderr or res.stdout).strip()[-200:]
-    return "skipped %d character(s) it can't type" % skipped if skipped else None
+        shell(device, "input text " + shlex.quote(typable.replace(" ", "%s")))
+    skipped = len(text) - len(typable)
+    return "skipped %d character(s) ADB can't type; pair the page for those" % skipped if skipped else None
 
 
-def send_keys(device, keys):
-    res = adb(device, "shell", "input keyevent " + keys)
-    return None if res.returncode == 0 else "key failed: " + res.stderr.strip()[-200:]
-
-
-def press_enter(device):
+def adb_enter(device):
     # Amazon's on-screen keyboard reads Enter as "press the highlighted key"; its Next/Go is Play/Pause.
-    ime = adb(device, "shell", "dumpsys input_method").stdout
+    ime = shell(device, "dumpsys input_method")
     amazon = "mInputShown=true" in ime and "mCurMethodId=com.amazon" in ime
-    return send_keys(device, "KEYCODE_MEDIA_PLAY_PAUSE" if amazon else "KEYCODE_ENTER")
+    shell(device, "input keyevent " + ("KEYCODE_MEDIA_PLAY_PAUSE" if amazon else "KEYCODE_ENTER"))
+
+
+def adb_apps(device):
+    """Launchable apps; names come from apps.conf where known, there are no icons."""
+    names = {}
+    try:
+        with open(os.path.join(ROOT, "apps.conf")) as f:
+            for line in f:
+                cols = line.split()
+                if len(cols) >= 2 and not cols[0].startswith("#"):
+                    names[cols[1].split("/")[0]] = cols[0]
+    except OSError:
+        pass
+    found = []
+    for category in ("LEANBACK_LAUNCHER", "LAUNCHER"):
+        out = shell(device, "cmd package query-activities --brief -a android.intent.action.MAIN "
+                            "-c android.intent.category." + category)
+        found = re.findall(r"^\s+([\w.]+/[\w.$]+)\s*$", out, re.M)
+        if found:
+            break
+    apps = []
+    for comp in dict.fromkeys(found):
+        pkg, activity = comp.split("/", 1)
+        hdmi = re.search(r"HDMI(\d)", activity)
+        name = "HDMI " + hdmi.group(1) if hdmi else names.get(pkg) or pkg.rsplit(".", 1)[-1]
+        apps.append({"name": PRETTY.get(name) or name[:1].upper() + name[1:], "id": comp, "icon": ""})
+    return sorted(apps, key=lambda a: a["name"].lower())
+
+
+def adb_launch(device, app):
+    if "/" in app:
+        shell(device, "am start -n " + shlex.quote(app))
+    else:
+        shell(device, "monkey -p %s -c android.intent.category.LEANBACK_LAUNCHER 1" % shlex.quote(app))
+
+
+# --- Requests ---
+
+def keyboard_open(api):
+    try:
+        return api.keyboard().get("state") in ("visible", "text")
+    except Failed:
+        return False
+
+
+def either(api, use_api, adb_fallback):
+    """The API when paired (ADB if that fails), otherwise ADB."""
+    if api.token:
+        try:
+            return use_api()
+        except Failed as e:
+            try:
+                return adb_fallback()
+            except Failed:
+                raise e
+    return adb_fallback()
+
+
+def handle(path, device, req):
+    api = Api(device)
+    if path == "/status":
+        paired = bool(api.token)
+        kb = None
+        if paired:
+            try:
+                kb = api.keyboard()
+            except Failed:
+                pass
+        return {"paired": paired, "keyboard": kb}
+    if path == "/pair/start":
+        try:
+            api.show_pin()
+        except Failed as e:
+            if "ActivityNotFound" not in str(e):
+                raise
+            shell(device, "pm enable " + PAIRING_SCREEN)  # the PIN screen was disabled by an older debloat
+            api.show_pin()
+        return {"note": "Enter the PIN shown on the TV"}
+    if path == "/pair/verify":
+        api.verify(re.sub(r"\D", "", str(req.get("pin", ""))))
+        return {"note": "Paired"}
+    if path == "/pair/forget":
+        try:
+            os.remove(api.token_file)
+        except OSError:
+            pass
+        return {"note": "Unpaired"}
+    if path == "/text":
+        text = str(req.get("text", ""))[:MAX_TEXT]
+        if api.token and keyboard_open(api):
+            api.set_text(text)  # replaces what's in the box
+            note = None
+            if req.get("enter"):
+                api.play_pause()
+        elif req.get("live"):
+            return {"note": None}  # live typing only replaces an open keyboard's text
+        else:
+            note = adb_type(device, text)
+            if req.get("enter"):
+                adb_enter(device)
+        return {"note": note}
+    if path == "/key":
+        key = req.get("key")
+        if key == "enter":
+            if api.token and keyboard_open(api):
+                api.play_pause()
+            else:
+                adb_enter(device)
+        elif key in ("backspace", "clear") and api.token and keyboard_open(api):
+            text = api.keyboard().get("text") or ""
+            api.set_text("" if key == "clear" else text[:-1])
+        elif key == "clear":
+            shell(device, "input keyevent " + CLEAR)
+        elif key == "playpause":
+            either(api, api.play_pause, lambda: shell(device, "input keyevent " + KEYS[key]))
+        elif key in API_KEYS:
+            either(api, lambda: api.key(key), lambda: shell(device, "input keyevent " + KEYS[key]))
+        elif key in KEYS:
+            shell(device, "input keyevent " + KEYS[key])
+        else:
+            raise Failed("unknown key")
+        return {"note": None}
+    if path == "/apps":
+        try:
+            apps = adb_apps(device)  # what's really installed, sideloaded apps too
+        except Failed:
+            if not api.token:
+                raise
+            return {"apps": api.apps()}
+        if api.token:  # Amazon's names and icons where it knows the app
+            try:
+                known = {a["id"]: a for a in api.apps(installed_only=False)}
+            except Failed:
+                known = {}
+            for app in apps:
+                match = known.get(app["id"].split("/")[0])
+                if match and not app["name"].startswith("HDMI"):
+                    app["name"], app["icon"] = match["name"], match["icon"]
+            apps.sort(key=lambda a: a["name"].lower())
+        return {"apps": apps}
+    if path == "/launch":
+        app = str(req.get("id", ""))
+        if not re.fullmatch(r"[\w.]+(/[\w.$]+)?", app):
+            raise Failed("bad app id")
+        if "/" in app:
+            adb_launch(device, app)
+        else:
+            either(api, lambda: api.launch(app), lambda: adb_launch(device, app))
+        return {"note": None}
+    return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
         if hmac.compare_digest(given.encode(), PASSWORD.encode()):
             return True
         self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="Fire TV keyboard"')
+        self.send_header("WWW-Authenticate", 'Basic realm="Fire TV remote"')
         self.send_header("Content-Length", "0")
         self.end_headers()
         return False
@@ -99,7 +392,7 @@ class Handler(BaseHTTPRequestHandler):
         # Another site open in someone's browser can't send keys: it can only post forms (not JSON)
         # without asking first, and cross-site requests carry a foreign Origin.
         origin = self.headers.get("Origin")
-        if self.headers.get("Content-Type") != "application/json" or (
+        if self.headers.get_content_type() != "application/json" or (
                 origin and urlsplit(origin).netloc != self.headers.get("Host")):
             return self.reply(403, {"error": "refused"})
         try:
@@ -112,23 +405,13 @@ class Handler(BaseHTTPRequestHandler):
         device = req.get("device")
         if device not in DEVICES:
             return self.reply(400, {"error": "unknown device"})
-        error = connect(device)
-        if error:
-            return self.reply(503, {"error": error})
-        if self.path == "/text":
-            note = type_text(device, str(req.get("text", ""))[:MAX_TEXT])
-            if not (note or "").startswith("typing failed") and req.get("enter"):
-                note = press_enter(device) or note
-        elif self.path == "/key" and req.get("key") == "enter":
-            note = press_enter(device)
-        elif self.path == "/key" and req.get("key") in KEYS:
-            note = send_keys(device, KEYS[req["key"]])
-        elif self.path == "/key" and req.get("key") == "clear":
-            note = send_keys(device, CLEAR)
-        else:
+        try:
+            result = handle(self.path, device, req)
+        except Failed as e:
+            return self.reply(502, {"error": str(e)})
+        if result is None:
             return self.reply(404, {"error": "not found"})
-        failed = note and ("failed" in note)
-        self.reply(500 if failed else 200, {"error": note} if failed else {"note": note})
+        self.reply(200, result)
 
     def reply(self, code, data):
         body = json.dumps(data).encode()
@@ -145,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fire TV keyboard</title>
+<title>Fire TV remote</title>
 <style>
 :root { --bg: #f6f6f4; --fg: #1b1b1b; --muted: #6b6b6b; --card: #fff; --line: #d9d9d4; --accent: #2f6fdb; }
 @media (prefers-color-scheme: dark) {
@@ -153,26 +436,45 @@ PAGE = """<!doctype html>
 }
 * { box-sizing: border-box; }
 body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg);
-       font: 16px/1.4 system-ui, sans-serif; max-width: 480px; margin-inline: auto; }
+       font: 16px/1.4 system-ui, sans-serif; max-width: 520px; margin-inline: auto; }
 h1 { font-size: 1.2rem; margin: 0 0 12px; }
-select, textarea, button { font: inherit; color: inherit; background: var(--card);
-                           border: 1px solid var(--line); border-radius: 10px; }
+h2 { font-size: 1rem; margin: 20px 0 8px; }
+select, textarea, input, button { font: inherit; color: inherit; background: var(--card);
+                                  border: 1px solid var(--line); border-radius: 10px; }
 select, textarea { width: 100%; padding: 10px; }
 textarea { min-height: 88px; resize: vertical; margin-top: 10px; }
-.row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+input[type=text] { padding: 10px; width: 7em; text-align: center; letter-spacing: .2em; }
+.row { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
 button { padding: 12px; flex: 1; min-height: 48px; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.link { flex: 0; background: none; border: none; color: var(--accent); padding: 4px; min-height: 0; }
 label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+.muted { color: var(--muted); font-size: .9rem; }
 .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 16px; }
+.apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.apps button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px;
+               font-size: .85rem; overflow-wrap: anywhere; }
+.apps img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; }
 #status { min-height: 1.4em; margin-top: 10px; color: var(--muted); }
+[hidden] { display: none !important; }
 </style></head>
 <body>
-<h1>Fire TV keyboard</h1>
-<select id="device"></select>
+<h1>Fire TV remote</h1>
+<select id="device" aria-label="Device"></select>
+<div class="row">
+  <span id="pairing" class="muted"></span>
+  <button type="button" class="link" id="pair" hidden>Pair</button>
+  <button type="button" class="link" id="forget" hidden>Unpair</button>
+</div>
+<div class="row" id="pinrow" hidden>
+  <input type="text" id="pin" inputmode="numeric" maxlength="4" placeholder="PIN" aria-label="PIN">
+  <button type="button" class="primary" id="verify">Pair</button>
+</div>
 <form id="form">
   <textarea id="text" placeholder="Select a text box on the TV, then type here" autocapitalize="off"
-            autocomplete="off" spellcheck="false"></textarea>
+            autocomplete="off" spellcheck="false" aria-label="Text"></textarea>
   <div class="row">
+    <label id="livelabel" hidden><input type="checkbox" id="live"> type live</label>
     <label><input type="checkbox" id="enter"> then press Enter</label>
   </div>
   <div class="row">
@@ -182,44 +484,96 @@ label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
   </div>
 </form>
 <div class="pad">
-  <button data-key="back">Back</button><button data-key="up">&#9650;</button><button data-key="home">Home</button>
-  <button data-key="left">&#9664;</button><button data-key="ok">OK</button><button data-key="right">&#9654;</button>
-  <button data-key="playpause">&#9199;</button><button data-key="down">&#9660;</button><button data-key="enter">Enter</button>
+  <button data-key="back">Back</button><button data-key="up" aria-label="Up">&#9650;</button><button data-key="home">Home</button>
+  <button data-key="left" aria-label="Left">&#9664;</button><button data-key="ok">OK</button><button data-key="right" aria-label="Right">&#9654;</button>
+  <button data-key="playpause" aria-label="Play or pause">&#9199;</button><button data-key="down" aria-label="Down">&#9660;</button><button data-key="enter">Enter</button>
 </div>
 <div id="status" role="status"></div>
+<h2>Apps</h2>
+<div class="apps" id="apps"><span class="muted">Loading...</span></div>
 <script>
 const devices = __DEVICES__;
 const $ = (id) => document.getElementById(id);
 const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
                 set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+let paired = false;
 for (const d of devices) $("device").add(new Option(d.replace(/:5555$/, ""), d));
 if (devices.includes(store.get("device"))) $("device").value = store.get("device");
 $("enter").checked = store.get("enter") === "1";
-$("device").onchange = () => store.set("device", $("device").value);
+$("live").checked = store.get("live") !== "0";
 $("enter").onchange = () => store.set("enter", $("enter").checked ? "1" : "0");
+$("live").onchange = () => store.set("live", $("live").checked ? "1" : "0");
 
-async function post(path, body) {
-  $("status").textContent = "Sending...";
+async function post(path, body, quiet) {
+  if (!quiet) $("status").textContent = "Sending...";
   try {
     const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
                                     body: JSON.stringify({ device: $("device").value, ...body }) });
     const data = await res.json();
-    $("status").textContent = data.error || data.note || "Sent";
-    return res.ok;
+    if (!quiet || !res.ok) $("status").textContent = data.error || data.note || "Sent";
+    return res.ok ? data : null;
   } catch (e) {
     $("status").textContent = "Can't reach the watchdog";
-    return false;
+    return null;
   }
 }
+
+async function refresh() {
+  store.set("device", $("device").value);
+  const s = await post("/status", {}, true);
+  paired = !!(s && s.paired);
+  $("pairing").textContent = paired ? "Paired: any text, live typing, app icons"
+                                    : "Not paired: US keyboard characters only";
+  $("pair").hidden = paired; $("forget").hidden = !paired; $("livelabel").hidden = !paired;
+  $("pinrow").hidden = true;
+  const kb = s && s.keyboard;
+  if (kb && kb.text && !$("text").value) $("text").value = kb.text;
+  loadApps();
+}
+
+async function loadApps() {
+  const box = $("apps");
+  box.replaceChildren(Object.assign(document.createElement("span"), { className: "muted", textContent: "Loading..." }));
+  const data = await post("/apps", {}, true);
+  box.replaceChildren();
+  for (const app of (data && data.apps) || []) {
+    const b = document.createElement("button");
+    if (app.icon) b.append(Object.assign(document.createElement("img"), { src: app.icon, alt: "", loading: "lazy" }));
+    b.append(app.name);
+    b.onclick = () => post("/launch", { id: app.id });
+    box.append(b);
+  }
+  if (!box.children.length) box.append(Object.assign(document.createElement("span"), { className: "muted", textContent: "No apps found" }));
+}
+
+let liveTimer;
+$("text").oninput = () => {
+  if (!paired || !$("live").checked) return;
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => post("/text", { text: $("text").value, live: true }, true), 350);
+};
 $("form").onsubmit = async (e) => {
   e.preventDefault();
-  if (await post("/text", { text: $("text").value, enter: $("enter").checked })) $("text").value = "";
+  clearTimeout(liveTimer);
+  if (await post("/text", { text: $("text").value, enter: $("enter").checked }) && !paired) $("text").value = "";
 };
 $("text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } };
-document.querySelectorAll("[data-key]").forEach((b) => b.onclick = () => post("/key", { key: b.dataset.key }));
+document.querySelectorAll("[data-key]").forEach((b) => b.onclick = async () => {
+  await post("/key", { key: b.dataset.key });
+  if (paired && (b.dataset.key === "clear" || b.dataset.key === "backspace")) {
+    const s = await post("/status", {}, true);
+    $("text").value = (s && s.keyboard && s.keyboard.text) || "";
+  }
+});
+$("pair").onclick = async () => { if (await post("/pair/start", {})) { $("pinrow").hidden = false; $("pin").focus(); } };
+$("verify").onclick = async () => { if (await post("/pair/verify", { pin: $("pin").value })) refresh(); };
+$("forget").onclick = async () => { await post("/pair/forget", {}); refresh(); };
+$("device").onchange = () => { $("text").value = ""; refresh(); };
+refresh();
 </script>
 </body></html>
 """
+
 
 class DualStackServer(ThreadingHTTPServer):
     address_family = socket.AF_INET6

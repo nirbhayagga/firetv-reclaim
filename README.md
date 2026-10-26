@@ -161,6 +161,7 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
   - the pairing is saved in `data/remote/<ip>.token`; Unpair removes it
 - **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
 - **PIN screen:** pairing needs Amazon's PIN screen app, which older versions of this debloat disabled. The page turns it back on when you press Pair, and so does the debloat.
+- **Stuck API:** Amazon's API server sometimes stops answering until it's restarted. The page restarts it over ADB and tries again, which takes about 10 seconds.
 - **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key; otherwise it sends a normal Enter.
 - **What it can do:** type, press the keys listed above and open apps, the same as someone holding the remote. It can't run commands on the TVs; text is quoted, keys come from a fixed list, and app names are checked.
 - **Access:** set `REMOTE_PASSWORD`; the browser asks for it once, with any user name. Without one, anyone who can reach the port can use the page, so keep it on your LAN or behind your reverse proxy's login. The password goes over plain HTTP, so it guards against people on your network, not against someone watching the traffic. Remove `REMOTE_PORT` to turn the page off.

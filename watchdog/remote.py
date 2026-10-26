@@ -38,12 +38,14 @@ class Failed(Exception):
 API_KEY = "0987654321"  # the same for every Fire TV
 TLS = ssl._create_unverified_context()  # the devices use self-signed certificates
 PAIRING_SCREEN = "com.amazon.storm.lightning.tutorial"  # shows the PIN; older debloats disabled it
+API_SERVER = "com.amazon.tv.turnstile"  # serves the API; once stuck, it answers nothing until restarted
 API_KEYS = {"up": "dpad_up", "down": "dpad_down", "left": "dpad_left", "right": "dpad_right",
             "ok": "select", "back": "back", "home": "home"}
 
 
 class Api:
     def __init__(self, device):
+        self.device = device
         self.ip = device.split(":")[0]
         self.token_file = os.path.join(TOKENS, self.ip + ".token")
 
@@ -64,6 +66,12 @@ class Api:
                 if attempt == 2:
                     raise Failed("the TV's remote API isn't answering")
                 self.wake()
+            except TimeoutError:
+                # Connected, but no reply: the server is stuck (seen after a 405 to a POST with a body).
+                if attempt == 2:
+                    raise Failed("the TV's remote API stopped answering")
+                shell(self.device, "am force-stop " + API_SERVER)
+                self.wake()
             except OSError as e:
                 raise Failed("can't reach the TV (off or asleep?): %s" % e)
 
@@ -73,6 +81,10 @@ class Api:
             headers["X-Client-Token"] = self.token
         conn = http.client.HTTPSConnection(self.ip, 8080, timeout=8, context=TLS)
         try:
+            try:
+                conn.connect()
+            except TimeoutError as e:
+                raise Failed("can't reach the TV (off or asleep?): %s" % e)
             conn.request(method, path, json.dumps(body, ensure_ascii=False).encode() if body is not None
                          else b"", headers)
             res = conn.getresponse()

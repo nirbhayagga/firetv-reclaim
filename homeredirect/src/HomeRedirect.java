@@ -1,6 +1,8 @@
 import android.app.IActivityController;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -290,12 +292,40 @@ public final class HomeRedirect extends IActivityController.Stub {
             i.setComponent(ComponentName.unflattenFromString(target));
             return start(i);
         }
-        i.setPackage(target).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        int res = start(i);
-        if (res >= 0) return res;
-        i.removeCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        i.addCategory(Intent.CATEGORY_LAUNCHER);
+        ComponentName c = launchActivity(target);
+        if (c == null) {
+            log("no launcher activity in " + target + " (not installed?)");
+            return -1;
+        }
+        i.setComponent(c);
         return start(i);
+    }
+
+    /**
+     * The TV (else phone) launcher activity of a package. Starting an intent with only the package set
+     * matches just activities that also declare CATEGORY_DEFAULT, which launcher activities rarely do.
+     */
+    private static ComponentName launchActivity(String pkg) {
+        try {
+            Object pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+            Method query = null;
+            for (Method m : pm.getClass().getMethods()) {
+                if (m.getName().equals("queryIntentActivities") && m.getParameterTypes().length == 4) query = m;
+            }
+            if (query == null) throw new IllegalStateException("queryIntentActivities(4 args) not found");
+            for (String category : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
+                Intent i = new Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(pkg);
+                Object slice = query.invoke(pm, i, null, 0, 0);
+                List<?> found = (List<?>) slice.getClass().getMethod("getList").invoke(slice);
+                if (!found.isEmpty()) {
+                    ActivityInfo a = ((ResolveInfo) found.get(0)).activityInfo;
+                    return new ComponentName(a.packageName, a.name);
+                }
+            }
+        } catch (Exception e) {
+            log("resolve error: " + e);
+        }
+        return null;
     }
 
     private int start(Intent i) {

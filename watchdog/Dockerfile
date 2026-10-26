@@ -17,6 +17,6 @@ COPY setup.sh firetv-debloat.sh screensaver.sh lib.sh firetv.conf apps.conf fetc
 COPY presets/ /app/presets/
 COPY homeredirect/homeredirect.sh homeredirect/rules.conf /app/homeredirect/
 COPY --from=dex /src/homeredirect/homeredirect.dex /app/homeredirect/
-COPY watchdog/watchdog.sh /app/watchdog/
+COPY watchdog/watchdog.sh watchdog/remote.py /app/watchdog/
 ENV ADB=/usr/bin/adb CONFIG_DIR=/config MEDIA=/media DATA=/data
 ENTRYPOINT ["/bin/sh", "/app/watchdog/watchdog.sh"]

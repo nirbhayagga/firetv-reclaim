@@ -11,5 +11,6 @@
 !firetv.conf
 !fetch_apks.py
 !watchdog/watchdog.sh
+!watchdog/remote.py
 !apps.conf
 !presets/

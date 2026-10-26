@@ -121,6 +121,7 @@ One container looks after any number of devices. Every minute it checks each dev
 - It starts the helper again after a reboot or power cut.
 - It pushes changed rules, which the helper picks up live, and new helper builds.
 - It copies your media when the `media/` folder changes.
+- With `REMOTE_PORT` set, it serves a phone keyboard page (see Phone keyboard).
 
 The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source. Copy `watchdog/docker-compose.yml` to the homelab, set `DEVICES`, then:
 
@@ -142,6 +143,15 @@ Folders next to the compose file:
 - **Unsupported devices:** if the helper refuses to run on a device, e.g. an unported Fire OS version, the watchdog logs why and retries hourly instead of every minute. A failed setup is also retried hourly.
 - **Building from source:** with a clone of the repo, switch the compose file to its `build:` line, or run `docker build -f watchdog/Dockerfile .` from the repo root.
 
+### Phone keyboard
+
+Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set (the compose file uses `8080`), open `http://<homelab>:8080` on a phone, pick the device, select a text box on the TV, and type on the phone. You don't need Amazon's Fire TV app or an Amazon account. The page also has Delete, Clear field, Enter, a D-pad, Back, Home and Play/Pause.
+
+- It sends keys over the container's own ADB connection, so it doesn't take the single ADB slot from the watchdog.
+- **Enter:** when Amazon's on-screen keyboard is showing, Enter goes to its Next/Go key, which is Play/Pause on that keyboard; otherwise it sends a normal Enter.
+- **Characters:** only what's on a US keyboard. Accented letters and emoji are skipped, and the page says how many.
+- **Access:** anyone who can open the page can type on your TVs. Keep the port on your LAN, or put it behind your reverse proxy's login. Remove `REMOTE_PORT` to turn it off.
+
 ## Screensaver
 
 [Aerial Views](https://github.com/theothernt/AerialViews) replaces Amazon's screensaver. It streams over 250 aerial videos from Apple, Amazon, Jetson Creative and Robin Fourcade. This repo ships no videos.
@@ -153,6 +163,7 @@ Folders next to the compose file:
 Your own videos and photos:
 
 - Files in `media/all/` go to every device, and files in `media/<ip>/` go to one device. Subfolders are fine.
+- The device copy mirrors the folder: an empty folder clears it, but a missing folder leaves the device as it is.
 - They're copied to the device's `Screensaver` folder, which Aerial Views plays alongside the streamed sets. Set `SCREENSAVER_SOURCES="local"` to play only your own media, with no streaming at all.
 - The folder is mirrored, so deleting a file from `media/` deletes it from the device.
 - A file that would leave less than `MEDIA_RESERVE_MB` free is skipped, and the summary line says how many were skipped and how much space is free.
@@ -243,5 +254,5 @@ homeredirect/homeredirect.sh <ip> stop    # also stop the watchdog if it runs
 | `fetch_apks.py` | app download with checksum check |
 | `lib.sh` | shared by the scripts: device address, adb, settings |
 | `homeredirect/` | helper and display probe source, build script, extra rules, control script |
-| `watchdog/` | homelab container (Dockerfile, compose file, loop script) |
+| `watchdog/` | homelab container (Dockerfile, compose file, loop script, phone keyboard) |
 | `.github/` | image build workflow and Dependabot config |

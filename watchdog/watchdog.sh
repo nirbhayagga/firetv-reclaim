@@ -4,6 +4,7 @@
 # - starts HomeRedirect after a reboot or power cut, pushes changed rules (picked up live) or a new
 #   dex (helper restarted)
 # - copies $MEDIA/all and $MEDIA/<ip> to the screensaver when they change
+# - with REMOTE_PORT set, serves a phone keyboard page for typing into the TVs
 # Settings and rules come from $CONFIG_DIR (firetv.conf, firetv-<ip>.conf, rules.conf, rules-<ip>.conf)
 # on top of the image defaults, the same way setup.sh reads them.
 set -u -o pipefail
@@ -89,6 +90,11 @@ check() { # <ip> <ip:port>
 trap 'adb kill-server >/dev/null 2>&1; exit 0' TERM INT
 adb start-server >/dev/null 2>&1
 log "watching: ${DEVICES:?set DEVICES to the Fire TV IPs}"
+# Optional phone keyboard, a web page that types into the TVs (watchdog/remote.py).
+if [ -n "${REMOTE_PORT:-}" ]; then
+  python3 "$APP/watchdog/remote.py" &
+  log "phone keyboard on port $REMOTE_PORT"
+fi
 while true; do
   for d in $DEVICES; do
     case "$d" in *:*) ip="${d%%:*}"; dev="$d" ;; *) ip="$d"; dev="$d:5555" ;; esac

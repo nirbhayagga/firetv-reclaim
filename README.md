@@ -3,12 +3,14 @@
 Take back an Amazon Fire TV device (a Fire TV Edition TV or a Fire TV Stick) over ADB, without root:
 
 - debloat Fire OS
-- swap Amazon's home screen for Projectivy, with no flash of the Amazon screen
+- swap Amazon's home screen for your own launcher (Projectivy by default, or Reclaim Launcher), with no flash of the Amazon screen
 - remap the remote's app buttons to the apps you actually use
 - replace Amazon's screensaver, which keeps asking you to personalize it or sign in
 - type on the TV and open apps from a phone, without Amazon's app
 
 Set a device up once from a computer with `setup.sh`, or let a Docker container on a homelab set up new devices and keep them running.
+
+![A Toshiba Fire TV Edition after setup: the Home button opens Reclaim Launcher instead of Amazon's home](docs/home-reclaim.png)
 
 This project isn't affiliated with Amazon. It changes system settings and disables system packages over ADB; everything is reversible, but use it at your own risk.
 
@@ -160,6 +162,8 @@ Folders next to the compose file:
 ### Phone remote
 
 Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set (the compose file uses `8080`), open `http://<homelab>:8080` on a phone, pick the device, select a text box on the TV, and type on the phone. You don't need Amazon's Fire TV app. The page also has Delete, Clear field, Enter, a D-pad, Back, Home, Play/Pause, volume, Mute, Sleep and Wake, and a grid of the device's apps and HDMI inputs to open.
+
+<img src="docs/phone-remote.png" alt="The phone page: a text box, the remote's buttons, volume and sleep keys, and the TV's apps" width="320">
 
 - **Pairing:** press Pair, and the TV shows a 4-digit PIN to type on the page. The page then uses Amazon's own remote API, the one the Fire TV app uses, which runs on the TV and talks to the container directly on your network. Once paired:
   - any text works, accented letters and emoji included

@@ -160,13 +160,13 @@ full() { # uses check's ip, dev, pid and booted
   # starts). Sources and quality: applied when they change; the device keeps a note of what it got
   # (screensaver.sh writes it), so a container restart doesn't open the app on screen again.
   sum=$(setting 'case " $APPS " in *" aerialviews "*) echo "$SCREENSAVER_START_MIN $SCREENSAVER_RUN_SEC" ;; esac')
-  if [ -n "$sum" ] && [ "$sum" != "$(cat "$STATE/$ip.timing" 2>/dev/null)" ]; then
-    "$APP/screensaver.sh" "$dev" timing 2>&1 | while read -r line; do log "$line"; done && echo "$sum" > "$STATE/$ip.timing"
-  fi
-  if [ -n "$sum" ] && ! recent "$STATE/$ip.appsfail"; then
+  if [ -n "$sum" ]; then
     want=$(setting 'echo "$SCREENSAVER_QUALITY $SCREENSAVER_SOURCES"' | md5sum | cut -c1-32)
-    if [ "$want" != "$(remote_cat "$dev" "$DIR/firetv-reclaim.screensaver")" ]; then
-      "$APP/screensaver.sh" "$dev" apply 2>&1 | while read -r line; do log "$line"; done
+    if ! recent "$STATE/$ip.appsfail" && [ "$want" != "$(remote_cat "$dev" "$DIR/firetv-reclaim.screensaver")" ]; then
+      # apply sets the timing as well, so it isn't set (and logged) twice
+      "$APP/screensaver.sh" "$dev" apply 2>&1 | while read -r line; do log "$line"; done && echo "$sum" > "$STATE/$ip.timing"
+    elif [ "$sum" != "$(cat "$STATE/$ip.timing" 2>/dev/null)" ]; then
+      "$APP/screensaver.sh" "$dev" timing 2>&1 | while read -r line; do log "$line"; done && echo "$sum" > "$STATE/$ip.timing"
     fi
   fi
 

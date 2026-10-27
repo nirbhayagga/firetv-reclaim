@@ -137,6 +137,8 @@ With `REMOTE_PORT` set, it also serves a phone remote page (see Phone remote). W
 
 The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source. Copy `watchdog/docker-compose.yml` to the homelab, set `DEVICES`, then:
 
+(On an SELinux host such as Fedora or RHEL, add `:Z` to each volume in the compose file, e.g. `./data:/data:Z`, or the container can't read its mounts.)
+
 ```sh
 docker compose up -d
 docker compose logs -f   # setup output, "rebooted", "started helper", "pushed ...", app and media changes, per device

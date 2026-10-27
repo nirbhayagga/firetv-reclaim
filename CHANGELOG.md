@@ -13,3 +13,4 @@ First release.
 - Notifications through `NOTIFY_URL` (ntfy, a Home Assistant webhook) when a device needs attention.
 - `firetv-debloat.sh restore` and the backups undo everything.
 - Tested on a Toshiba Fire TV Edition TV (Fire OS 6.7.1.1).
+- Phone page: Amazon's quick menu (Inputs, Picture, Sound, Guide, Apps, Profile) and its sleep timer, set and read back, through the remote API.

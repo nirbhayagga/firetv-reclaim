@@ -172,6 +172,15 @@ class Api:
             self.call("POST", action, {"keyActionType": "keyDown"})
             self.call("POST", action, {"keyActionType": "keyUp"})
 
+    def hold(self, name, seconds):
+        """Keeps a key down; a held Home opens Amazon's quick menu."""
+        action = "/v1/FireTV?action=" + API_KEYS[name]
+        self.call("POST", action, {"keyActionType": "keyDown"})
+        try:
+            time.sleep(seconds)
+        finally:
+            self.call("POST", action, {"keyActionType": "keyUp"})
+
     def play_pause(self):  # also Next/Go on Amazon's on-screen keyboard
         self.call("POST", "/v1/media?action=play")
 
@@ -529,6 +538,65 @@ def keyboard_open(api):
         return False
 
 
+# Amazon's quick menu (a held Home), top to bottom on a Fire OS 6 TV, and the sleep timer lengths it
+# offers. The overlay takes the remote API's keys, but not ADB's `input keyevent`, which goes to the app
+# underneath, so these need the page paired with the TV.
+QUICK_MENU = ["profile", "channel_guide", "inputs", "apps", "sleep_timer", "picture", "sound"]
+QUICK_PRETTY = {"profile": "Switch Profile", "channel_guide": "Channel Guide", "inputs": "Inputs", "apps": "Apps",
+                "sleep_timer": "Sleep Timer", "picture": "Picture", "sound": "Sound"}
+SLEEP_OPTIONS = [5, 10, 15, 30, 60, 90, 120, 150, 180]
+
+
+def native_sleep(device):
+    """Seconds until Amazon's own sleep timer puts the TV to sleep, from the alarm list over ADB, or
+    None when none is set. The timer lives in com.amazon.tv.quicksettings, which has no API."""
+    out = shell(device, "dumpsys alarm")
+    m = re.search(r"quicksettings\.action\.SLEEP\s*\n\s*type=\d+ whenElapsed=\+(\S+)", out)
+    if not m:
+        return None
+    seconds = 0
+    for n, unit in re.findall(r"(\d+)(ms|d|h|m|s)", m.group(1)):
+        seconds += int(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1, "ms": 0}[unit]
+    return seconds
+
+
+def quick_menu(api, item):
+    """Opens the quick menu and picks an entry; the view stays open for the page's arrows and OK."""
+    if not api.token:
+        raise Failed("pair the page with the TV first (Pair, then the PIN); the quick menu needs the remote API")
+    api.hold("home", 1.2)
+    time.sleep(1.5)
+    for _ in range(QUICK_MENU.index(item)):
+        api.key("down")
+        time.sleep(0.3)
+    api.key("ok")
+    time.sleep(1.5)
+
+
+def set_native_sleep(device, api, minutes):
+    """Sets Amazon's sleep timer (0 turns it off) through the quick menu. While a timer runs, its view
+    is a countdown with one entry, Off, which goes back to the menu; otherwise it's the list of lengths."""
+    running = native_sleep(device) is not None  # over ADB, before the keys go
+    quick_menu(api, "sleep_timer")
+    if running:
+        api.key("ok")  # Off; Sleep Timer stays focused in the menu
+        time.sleep(1.5)
+        if not minutes:
+            api.key("back")
+            return
+        api.key("ok")  # the list of lengths
+        time.sleep(1.5)
+    elif not minutes:
+        api.key("back")
+        time.sleep(0.5)
+        api.key("back")
+        return
+    for _ in range(SLEEP_OPTIONS.index(minutes)):
+        api.key("down")
+        time.sleep(0.3)
+    api.key("ok")
+
+
 def either(api, use_api, adb_fallback):
     """The API when paired (ADB if that fails), otherwise ADB."""
     if api.token:
@@ -552,7 +620,28 @@ def handle(path, device, req):
                 kb = api.keyboard()
             except Failed:
                 pass
-        return {"paired": paired, "keyboard": kb}
+        try:
+            sleep_in = native_sleep(device)
+        except Failed:
+            sleep_in = None
+        return {"paired": paired, "keyboard": kb, "sleep_in": sleep_in}
+    if path == "/quickmenu":
+        item = req.get("item")
+        if item not in QUICK_MENU:
+            raise Failed("unknown quick menu entry")
+        quick_menu(api, item)
+        return {"note": "%s is open on the TV; the arrows and OK here move through it" % QUICK_PRETTY[item]}
+    if path == "/sleeptimer":
+        minutes = req.get("minutes")
+        if minutes not in (0, *SLEEP_OPTIONS):
+            raise Failed("minutes must be 0 (off) or one of %s" % ", ".join(map(str, SLEEP_OPTIONS)))
+        set_native_sleep(device, api, minutes)
+        time.sleep(1)
+        left = native_sleep(device)
+        if bool(minutes) != (left is not None):
+            raise Failed("the TV's menu didn't take it; try again with the TV awake and no dialog open")
+        note = "The TV sleeps in %d min (Amazon's own timer)" % round(left / 60) if left else "Amazon's sleep timer is off"
+        return {"note": note, "sleep_in": left}
     if path == "/pair/start":
         api.show_pin()
         return {"note": "Enter the PIN shown on the TV"}
@@ -823,6 +912,17 @@ label.field { flex-direction: column; align-items: stretch; gap: 4px; margin-top
   <button data-key="voldown" aria-label="Volume down">Vol &minus;</button><button data-key="mute">Mute</button><button data-key="volup" aria-label="Volume up">Vol +</button>
   <button data-key="sleep">Sleep</button><button data-key="wake">Wake</button>
 </div>
+<div class="row" id="quick">
+  <select id="sleepmin" aria-label="Amazon's sleep timer">
+    <option value="0">Sleep timer off</option><option value="5">Sleep in 5 min</option><option value="10">Sleep in 10 min</option>
+    <option value="15">Sleep in 15 min</option><option value="30">Sleep in 30 min</option><option value="60">Sleep in 60 min</option>
+    <option value="90">Sleep in 90 min</option><option value="120">Sleep in 2 h</option><option value="150">Sleep in 2.5 h</option>
+    <option value="180">Sleep in 3 h</option>
+  </select><button id="sleepset">Set</button>
+  <button data-menu="inputs">Inputs</button><button data-menu="picture">Picture</button><button data-menu="sound">Sound</button>
+  <button data-menu="channel_guide">Guide</button><button data-menu="apps">Apps</button><button data-menu="profile">Profile</button>
+</div>
+<div id="sleepnote" class="muted"></div>
 <div id="status" role="status"></div>
 <h2>Apps</h2>
 <div class="apps" id="apps"><span class="muted">Loading...</span></div>
@@ -884,6 +984,9 @@ async function refresh() {
                                     : "Not paired: US keyboard characters only";
   $("pair").hidden = paired; $("forget").hidden = !paired; $("livelabel").hidden = !paired;
   $("pinrow").hidden = true;
+  $("quick").querySelectorAll("button, select").forEach((b) => b.disabled = !paired);
+  $("quick").title = paired ? "" : "Pair first: Amazon's quick menu takes the remote API's keys only";
+  showSleep(s && s.sleep_in);
   const kb = s && s.keyboard;
   if (kb && kb.text && !$("text").value) $("text").value = kb.text;
   loadApps();
@@ -925,6 +1028,14 @@ document.querySelectorAll("[data-key]").forEach((b) => b.onclick = async () => {
     $("text").value = (s && s.keyboard && s.keyboard.text) || "";
   }
 });
+function showSleep(seconds) {
+  $("sleepnote").textContent = seconds == null ? "" : "The TV sleeps in " + Math.round(seconds / 60) + " min (Amazon's own timer)";
+}
+$("sleepset").onclick = async () => {
+  const data = await post("/sleeptimer", { minutes: Number($("sleepmin").value) });
+  if (data) showSleep(data.sleep_in);
+};
+document.querySelectorAll("[data-menu]").forEach((b) => b.onclick = () => post("/quickmenu", { item: b.dataset.menu }));
 $("pair").onclick = async () => { if (await post("/pair/start", {})) { $("pinrow").hidden = false; $("pin").focus(); } };
 $("verify").onclick = async () => { if (await post("/pair/verify", { pin: $("pin").value })) refresh(); };
 $("forget").onclick = async () => { await post("/pair/forget", {}); refresh(); };

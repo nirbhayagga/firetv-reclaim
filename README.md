@@ -170,6 +170,7 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
   - "type live" sends the text box to the TV as you type
   - the app grid shows app icons
   - the pairing is saved in `data/remote/<ip>.token`; Unpair removes it
+- **Amazon's quick menu:** the Inputs, Picture, Sound, Guide, Apps and Profile buttons open the entries of the TV's quick menu (the one a held Home opens) and leave it open, so the page's arrows and OK move through it. The sleep timer there is Amazon's own: pick a length (5 minutes to 3 hours, the lengths the TV offers) or off, and the page shows how long is left, read from the TV's alarm list over ADB. These need the page paired, because that overlay only takes the remote API's keys; `Sleep` sends the TV to sleep right away instead.
 - **Without pairing**, and for anything the API can't do, the page uses the container's ADB connection, which it shares with the watchdog, so it doesn't take the single ADB slot. Text is then limited to what's on a US keyboard, and the page says how many characters it skipped.
 - **PIN screen:** pairing needs Amazon's PIN screen app (`com.amazon.storm.lightning.tutorial`). The debloat leaves it alone and turns it back on if something else disabled it.
 - **Stuck API:** Amazon's API server sometimes stops answering until it's restarted. The page restarts it over ADB and tries again, which takes about 10 seconds.
@@ -180,7 +181,7 @@ Typing a password or a search with the TV remote is slow. With `REMOTE_PORT` set
 - **Access:** set `REMOTE_PASSWORD`; the browser asks for it once, with any user name. Without one, anyone who can reach the port can use the page, so keep it on your LAN or behind your reverse proxy's login. The password goes over plain HTTP, so it guards against people on your network, not against someone watching the traffic. Remove `REMOTE_PORT` to turn the page off.
 - **Other websites:** the page only takes JSON from its own address, so a website someone opens on your network can't send keys through it.
 
-The page's requests work from scripts too, e.g. Home Assistant's `rest_command`. `device` is an entry of `DEVICES` with its port; keys are `up`, `down`, `left`, `right`, `ok`, `back`, `home`, `playpause`, `enter`, `backspace`, `clear`, `volup`, `voldown`, `mute`, `sleep` and `wake`; `id` is a package or `<package>/<activity>`.
+The page's requests work from scripts too, e.g. Home Assistant's `rest_command`. `device` is an entry of `DEVICES` with its port; keys are `up`, `down`, `left`, `right`, `ok`, `back`, `home`, `playpause`, `enter`, `backspace`, `clear`, `volup`, `voldown`, `mute`, `sleep` and `wake`; `id` is a package or `<package>/<activity>`. `/quickmenu` takes `item` (`profile`, `channel_guide`, `inputs`, `apps`, `sleep_timer`, `picture`, `sound`) and `/sleeptimer` takes `minutes` (0 for off, or 5, 10, 15, 30, 60, 90, 120, 150, 180); `/status` answers with `sleep_in` seconds.
 
 ```yaml
 rest_command:

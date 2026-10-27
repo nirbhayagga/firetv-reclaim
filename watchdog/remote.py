@@ -312,6 +312,14 @@ def adb_launch(device, app):
         shell(device, "monkey -p %s -c android.intent.category.LEANBACK_LAUNCHER 1" % shlex.quote(app))
 
 
+def adb_launch_url(device, url, package=None):
+    """Opens a link or a deep link (e.g. a YouTube video, a Jellyfin item) in the app that handles it."""
+    command = "am start -a android.intent.action.VIEW -d " + shlex.quote(url)
+    if package:
+        command += " -p " + shlex.quote(package)
+    shell(device, command)
+
+
 # --- Settings: what the Home and remote buttons open, and which apps are installed or removed ---
 
 BUTTON_NAMES = {"APP_1": "App button 1", "APP_2": "App button 2", "APP_3": "App button 3",
@@ -375,11 +383,19 @@ def watchdog_status(ip):
               # u: the TV is waiting for "Allow USB debugging"; -: another computer holds its ADB slot
               "adb": {"u": "unauthorized", "-": "busy"}.get(helper, "ok") if reachable == "1" else None,
               "booted": int(booted) if booted.isdigit() else None, "checked": int(checked)}
-    wake, app, play = (fields[4:] + ["-"] * 3)[:3]
+    wake, app, play, pos, meta = (fields[4:] + ["-"] * 5)[:5]
     if wake != "-":
         status["screen"] = {"Awake": "on", "Dreaming": "screensaver"}.get(wake, "off")
         status["app"] = None if app == "-" else app
         status["playback"] = PLAYBACK.get(play, "idle")
+        status["position"] = int(pos) // 1000 if pos.isdigit() else None  # seconds into what's playing
+        status["title"] = status["artist"] = status["album"] = None
+        try:  # the media session's description: "Title, Artist, Album", "null" for a missing part
+            parts = bytes.fromhex(meta).decode("utf-8", "replace").strip().split(", ")
+        except ValueError:
+            parts = []
+        for key, value in zip(("title", "artist", "album"), parts):
+            status[key] = None if value in ("", "null") else value
     return status
 
 
@@ -733,6 +749,14 @@ def handle(path, device, req):
         return {"note": "The watchdog installs any newer app releases within %d seconds; its log says which" % FAST}
     if path == "/launch":
         app = str(req.get("id", ""))
+        url = req.get("url")
+        if url is not None:  # a link or deep link, in the app that handles it (or the one in id)
+            if not isinstance(url, str) or not re.fullmatch(r"[a-z][a-z0-9+.-]*:\S+", url, re.I):
+                raise Failed("bad url")
+            if app and not re.fullmatch(r"[\w.]+", app):
+                raise Failed("bad app id")
+            adb_launch_url(device, url, app or None)
+            return {"note": None}
         if not re.fullmatch(r"[\w.]+(/[\w.$]+)?", app):
             raise Failed("bad app id")
         if "/" in app:
@@ -740,6 +764,12 @@ def handle(path, device, req):
         else:
             either(api, lambda: api.launch(app), lambda: adb_launch(device, app))
         return {"note": None}
+    if path == "/restart-remote":
+        # Amazon's remote API (com.amazon.tv.turnstile) sometimes stops answering until it's restarted.
+        shell(device, "am force-stop com.amazon.tv.turnstile")
+        time.sleep(1)
+        api.wake()  # the DIAL request that starts it
+        return {"note": "The TV's remote API was restarted"}
     return None
 
 

@@ -45,14 +45,22 @@ recent() { [ -f "$1" ] && [ $(( $(date +%s) - $(cat "$1") )) -lt "$RETRY_REFUSED
 reachable() { timeout 2 bash -c ": < /dev/tcp/$1/$2" 2>/dev/null; }
 # For the phone page and Home Assistant: reachable (1/0); helper (1 running, 0 not, n none wanted,
 # u waiting for "Allow USB debugging", - another computer holds ADB); boot time; check time; then if
-# watched: wakefulness (Awake, Asleep, Dreaming = screensaver), app in front, its PlaybackState.
-status() { echo "$2 $3 $4 $(date +%s) ${5:--} ${6:--} ${7:--}" > "$STATE/$1.status"; }
+# watched: wakefulness (Awake, Asleep, Dreaming = screensaver), app in front, its PlaybackState, the
+# playback position in ms, and what's playing (the media session's description, hex-encoded).
+status() { echo "$2 $3 $4 $(date +%s) ${5:--} ${6:--} ${7:--} ${8:--} ${9:--}" > "$STATE/$1.status"; }
 # remote.py touches <ip>.wanted whenever someone asks for the status.
 watched() { [ -n "$(find "$STATE/$1.wanted" -mmin -2 2>/dev/null)" ]; }
-# Device side: the resumed app, then the playback state of its media session, if it has one.
+# Device side: the resumed app, then its media session, if it has one: the playback state, the
+# position, and what's playing ("Title, Artist, Album", hex-encoded so it fits in one word).
 READ_STATE='app=$(dumpsys activity activities | sed -n "s/.*mResumedActivity: ActivityRecord{[^ ]* [^ ]* \([^/ ]*\).*/\1/p" | head -1)
-  play=; [ -n "$app" ] && play=$(dumpsys media_session | grep -A 100 "Sessions Stack" | grep -A 100 "package=$app\$" | grep -m 1 -o "state=PlaybackState {state=[0-9]*" | grep -o "[0-9]*\$")
-  echo wake=$(dumpsys power | sed -n "s/^ *mWakefulness=//p" | head -1) app=$app play=$play'
+  play=; pos=; meta=
+  if [ -n "$app" ]; then
+    sess=$(dumpsys media_session | grep -A 100 "Sessions Stack" | grep -A 100 "package=$app\$")
+    play=$(echo "$sess" | grep -m 1 -o "state=PlaybackState {state=[0-9]*" | grep -o "[0-9]*\$")
+    pos=$(echo "$sess" | grep -m 1 -o "state=PlaybackState {[^}]*position=[0-9]*" | grep -o "[0-9]*\$")
+    meta=$(echo "$sess" | grep -m 1 "metadata: size=" | sed "s/.*description=//" | od -An -tx1 | tr -d " \n")
+  fi
+  echo wake=$(dumpsys power | sed -n "s/^ *mWakefulness=//p" | head -1) app=$app play=$play pos=$pos meta=$meta'
 field() { echo "$probe" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
 # The settings as lib.sh reads them for this device, printed by <bash code>.
 setting() { bash -c '. "$0/lib.sh" "$1" >/dev/null && eval "$2"' "$APP" "$dev" "$1" 2>/dev/null; }
@@ -90,7 +98,7 @@ check() { # <ip> <ip:port>
   boot=$(field boot); up=$(field up); pid=$(field pid)
   [ -n "$boot" ] && [ -n "$up" ] || return
   booted=$(( $(date +%s) - up ))
-  status "$ip" 1 "$(helper_state)" "$booted" "$(field wake)" "$(field app)" "$(field play)"
+  status "$ip" 1 "$(helper_state)" "$booted" "$(field wake)" "$(field app)" "$(field play)" "$(field pos)" "$(field meta)"
   if [ "$boot" != "$(cat "$STATE/$ip.boot" 2>/dev/null)" ]; then
     [ -f "$STATE/$ip.boot" ] && log "$ip: rebooted ${up}s ago"
     echo "$boot" > "$STATE/$ip.boot"
@@ -177,7 +185,7 @@ full() { # uses check's ip, dev, pid and booted
   if [ ! -s "$rules" ]; then
     if [ -n "$pid" ]; then
       "$HR" "$dev" stop >/dev/null 2>&1 && log "$ip: no rules any more, stopped helper"
-      status "$ip" 1 n "$booted" "$(field wake)" "$(field app)" "$(field play)"
+      status "$ip" 1 n "$booted" "$(field wake)" "$(field app)" "$(field play)" "$(field pos)" "$(field meta)"
     fi
     return
   fi
@@ -199,7 +207,7 @@ full() { # uses check's ip, dev, pid and booted
   sleep 1
   if running "$dev"; then
     rm -f "$STATE/$ip.refused"
-    status "$ip" 1 1 "$booted" "$(field wake)" "$(field app)" "$(field play)"
+    status "$ip" 1 1 "$booted" "$(field wake)" "$(field app)" "$(field play)" "$(field pos)" "$(field meta)"
     log "$ip: started helper, $(( $(date +%s) - booted ))s after boot"
   else
     date +%s > "$STATE/$ip.refused"

@@ -18,6 +18,7 @@ import shlex
 import socket
 import ssl
 import subprocess
+import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -562,6 +563,8 @@ QUICK_MENU = ["profile", "channel_guide", "inputs", "apps", "sleep_timer", "pict
 QUICK_PRETTY = {"profile": "Switch Profile", "channel_guide": "Channel Guide", "inputs": "Inputs", "apps": "Apps",
                 "sleep_timer": "Sleep Timer", "picture": "Picture", "sound": "Sound"}
 SLEEP_OPTIONS = [5, 10, 15, 30, 60, 90, 120, 150, 180]
+# One key sequence at a time: two requests at once (a set and a clear back to back) interleave their keys.
+MENU_LOCK = threading.Lock()
 
 
 def native_sleep(device):
@@ -592,7 +595,9 @@ def quick_menu(api, item):
 
 def set_native_sleep(device, api, minutes):
     """Sets Amazon's sleep timer (0 turns it off) through the quick menu. While a timer runs, its view
-    is a countdown with one entry, Off, which goes back to the menu; otherwise it's the list of lengths."""
+    is a countdown with one entry, Off, which goes back to the menu; otherwise it's the list of lengths.
+    Picking a length leaves the countdown open with Off focused for about 19 s, so two Backs close it:
+    a remote's OK meant for the app would turn the timer off, and the next request would start inside it."""
     running = native_sleep(device) is not None  # over ADB, before the keys go
     quick_menu(api, "sleep_timer")
     if running:
@@ -612,6 +617,10 @@ def set_native_sleep(device, api, minutes):
         api.key("down")
         time.sleep(0.3)
     api.key("ok")
+    time.sleep(1.5)
+    api.key("back")  # the menu
+    time.sleep(1)
+    api.key("back")  # closed
 
 
 def either(api, use_api, adb_fallback):
@@ -646,15 +655,17 @@ def handle(path, device, req):
         item = req.get("item")
         if item not in QUICK_MENU:
             raise Failed("unknown quick menu entry")
-        quick_menu(api, item)
+        with MENU_LOCK:
+            quick_menu(api, item)
         return {"note": "%s is open on the TV; the arrows and OK here move through it" % QUICK_PRETTY[item]}
     if path == "/sleeptimer":
         minutes = req.get("minutes")
         if minutes not in (0, *SLEEP_OPTIONS):
             raise Failed("minutes must be 0 (off) or one of %s" % ", ".join(map(str, SLEEP_OPTIONS)))
-        set_native_sleep(device, api, minutes)
-        time.sleep(1)
-        left = native_sleep(device)
+        with MENU_LOCK:
+            set_native_sleep(device, api, minutes)
+            time.sleep(1)
+            left = native_sleep(device)
         if bool(minutes) != (left is not None):
             raise Failed("the TV's menu didn't take it; try again with the TV awake and no dialog open")
         note = "The TV sleeps in %d min (Amazon's own timer)" % round(left / 60) if left else "Amazon's sleep timer is off"

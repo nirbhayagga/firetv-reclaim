@@ -3,7 +3,7 @@
 Take back an Amazon Fire TV device (a Fire TV Edition TV or a Fire TV Stick) over ADB, without root:
 
 - debloat Fire OS
-- swap Amazon's home screen for your own launcher (Projectivy by default, or Reclaim Launcher), with no flash of the Amazon screen
+- swap Amazon's home screen for your own launcher (Projectivy by default, or [Reclaim Launcher](https://github.com/nirbhayagga/reclaim-launcher)), with no flash of the Amazon screen
 - remap the remote's app buttons to the apps you actually use
 - replace Amazon's screensaver, which keeps asking you to personalize it or sign in
 - type on the TV and open apps from a phone, without Amazon's app
@@ -31,7 +31,7 @@ Nothing is deleted from the system partition. Everything can be undone (see Undo
 | Device | Fire OS | Debloat | HomeRedirect | Buttons | Screensaver |
 |---|---|---|---|---|---|
 | Toshiba 43LF621U19 Fire TV Edition (AFTKMST12) | 6.7.1.1 (Android 7.1) | yes | yes | yes | yes, 4K |
-| Fire TV Stick 4K Max (AFTKRT) | 8.1.8.5 (Android 11) | not set up yet | not tried yet | | |
+| Fire TV Stick 4K Max (AFTKRT) | 8.1.8.6 (Android 11) | not set up yet | not tried yet | | |
 
 Notes on other devices:
 
@@ -139,12 +139,12 @@ With `REMOTE_PORT` set, it also serves a phone remote page (see Phone remote). W
 
 The image is built by GitHub Actions and published to `ghcr.io/nirbhayagga/firetv-reclaim`, for amd64 and arm64. It compiles the helper from source. Copy `watchdog/docker-compose.yml` to the homelab, set `DEVICES`, then:
 
-(On an SELinux host such as Fedora or RHEL, add `:Z` to each volume in the compose file, e.g. `./data:/data:Z`, or the container can't read its mounts.)
-
 ```sh
 docker compose up -d
 docker compose logs -f   # setup output, "rebooted", "started helper", "pushed ...", app and media changes, per device
 ```
+
+On an SELinux host such as Fedora or RHEL, add `:Z` to each volume in the compose file, e.g. `./data:/data:Z`, or the container can't read its mounts.
 
 Folders next to the compose file:
 
@@ -269,7 +269,7 @@ Extra rules, such as sending every Prime Video launch to Disney+, go in `homered
 Controlling the helper on one device:
 
 ```sh
-homeredirect/homeredirect.sh <ip> status|log|debug|deploy|restart|stop|pause|resume|rules
+homeredirect/homeredirect.sh <ip> status|log|debug|deploy|start|restart|stop|pause|resume|rules
 ```
 
 - `deploy` pushes the dex and rules, then restarts the helper.
@@ -283,7 +283,7 @@ Fire OS 6.7 blocks every normal way to replace the home screen:
 - the Home button ignores the default-launcher setting
 - third-party accessibility services never get started
 
-`HomeRedirect` is a small Java program that runs as the ADB shell user through `app_process`. It registers as Android's activity controller, the hook test tools use to approve each activity start. It cancels Amazon's home screen and starts Projectivy, so Amazon's home never appears on screen. For the app buttons, it follows the system log to see which button was just pressed.
+`HomeRedirect` is a small Java program that runs as the ADB shell user through `app_process`. It registers as Android's activity controller, the hook test tools use to approve each activity start. It cancels Amazon's home screen and starts your launcher instead, so Amazon's home never appears on screen. For the app buttons, it follows the system log to see which button was just pressed.
 
 Safety:
 

@@ -390,8 +390,9 @@ def watchdog_status(ip):
         status["playback"] = PLAYBACK.get(play, "idle")
         status["position"] = int(pos) // 1000 if pos.isdigit() else None  # seconds into what's playing
         status["title"] = status["artist"] = status["album"] = None
-        try:  # the media session's description: "Title, Artist, Album", "null" for a missing part
-            parts = bytes.fromhex(meta).decode("utf-8", "replace").strip().split(", ")
+        try:  # the media session's description: "Title, Artist, Album", "null" for a missing part;
+            # split from the right, since a title is likelier to hold ", " than the other two
+            parts = bytes.fromhex(meta).decode("utf-8", "replace").strip().rsplit(", ", 2)
         except ValueError:
             parts = []
         for key, value in zip(("title", "artist", "album"), parts):

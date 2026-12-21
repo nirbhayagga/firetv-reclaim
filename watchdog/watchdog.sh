@@ -52,13 +52,23 @@ status() { echo "$2 $3 $4 $(date +%s) ${5:--} ${6:--} ${7:--} ${8:--} ${9:--}" >
 watched() { [ -n "$(find "$STATE/$1.wanted" -mmin -2 2>/dev/null)" ]; }
 # Device side: the resumed app, then its media session, if it has one: the playback state, the
 # position, and what's playing ("Title, Artist, Album", hex-encoded so it fits in one word).
+# The session keeps the position at its last update (elapsedRealtime, which /proc/uptime matches), and
+# apps like YouTube only update on play/pause, so the time played since is added while it plays.
+# Fire OS 6 prints "metadata:size=", newer Android "metadata: size=".
 READ_STATE='app=$(dumpsys activity activities | sed -n "s/.*mResumedActivity: ActivityRecord{[^ ]* [^ ]* \([^/ ]*\).*/\1/p" | head -1)
   play=; pos=; meta=
   if [ -n "$app" ]; then
     sess=$(dumpsys media_session | grep -A 100 "Sessions Stack" | grep -A 100 "package=$app\$")
-    play=$(echo "$sess" | grep -m 1 -o "state=PlaybackState {state=[0-9]*" | grep -o "[0-9]*\$")
-    pos=$(echo "$sess" | grep -m 1 -o "state=PlaybackState {[^}]*position=[0-9]*" | grep -o "[0-9]*\$")
-    meta=$(echo "$sess" | grep -m 1 "metadata: size=" | sed "s/.*description=//" | od -An -tx1 | tr -d " \n")
+    ps=$(echo "$sess" | grep -m 1 -o "state=PlaybackState {[^}]*}")
+    play=$(echo "$ps" | sed -n "s/.*{state=\([0-9]*\).*/\1/p")
+    pos=$(echo "$ps" | sed -n "s/.*{state=[0-9]*, position=\([0-9]*\).*/\1/p")
+    upd=$(echo "$ps" | sed -n "s/.*, updated=\([0-9]*\).*/\1/p")
+    spd=$(echo "$ps" | sed -n "s/.*, speed=\([0-9]*\)\..*/\1/p")
+    if [ "$play" = 3 ] && [ -n "$pos" ] && [ -n "$upd" ] && [ -n "$spd" ]; then
+      u=$(cut -d" " -f1 /proc/uptime); now=${u%.*}${u#*.}0
+      [ "$now" -gt "$upd" ] && pos=$((pos + spd * (now - upd)))
+    fi
+    meta=$(echo "$sess" | grep -m 1 "metadata: *size=" | sed "s/.*description=//" | od -An -tx1 | tr -d " \n")
   fi
   echo wake=$(dumpsys power | sed -n "s/^ *mWakefulness=//p" | head -1) app=$app play=$play pos=$pos meta=$meta'
 field() { echo "$probe" | tr ' ' '\n' | sed -n "s/^$1=//p"; }

@@ -14,7 +14,7 @@ First release.
 - `firetv-debloat.sh restore` and the backups undo everything.
 - Tested on a Toshiba Fire TV Edition TV (Fire OS 6.7.1.1).
 - Phone page: Amazon's quick menu (Inputs, Picture, Sound, Guide, Apps, Profile) and its sleep timer, set and read back, through the remote API.
-- Status carries what's playing (title, artist, album, position); `/launch` opens links and deep links; `/restart-remote` restarts the TV's remote API.
+- Status carries what's playing (title, artist, album, position); `/launch` opens links and deep links, a web link straight in the app that claims its site (YouTube for youtube.com) instead of Android's "Open with" question; `/restart-remote` restarts the TV's remote API.
 
 # Changelog
 

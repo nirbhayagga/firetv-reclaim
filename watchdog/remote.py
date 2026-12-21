@@ -313,8 +313,36 @@ def adb_launch(device, app):
         shell(device, "monkey -p %s -c android.intent.category.LEANBACK_LAUNCHER 1" % shlex.quote(app))
 
 
+# Amazon's catch-all, which takes every web link (to search for it).
+LINK_CATCHALL = {"com.amazon.tv.intentsupport"}
+
+
+def link_apps(device, url):
+    """The packages with an activity that opens url, from the package manager."""
+    out = shell(device, "cmd package query-activities --brief -a android.intent.action.VIEW "
+                        "-c android.intent.category.BROWSABLE -d " + shlex.quote(url))
+    return {line.strip().split("/")[0] for line in out.splitlines() if re.fullmatch(r"\s*[\w.]+/[\w.$]+\s*", line)}
+
+
+def app_for_link(device, url):
+    """The one app that claims a web link's site for itself, such as YouTube for youtube.com, or None.
+    Browsers take every web link, so Android would ask which app to use ("Open with"), on the TV,
+    where nobody may be watching; apps that also open an unrelated site are browsers, and don't count.
+    None leaves it to Android: the app picked as the default, else the question."""
+    scheme = re.match(r"(https?)://", url, re.I)
+    if not scheme:
+        return None  # a deep link's scheme (jellyfin://) already names its app
+    try:
+        apps = link_apps(device, url) - link_apps(device, scheme.group(1).lower() + "://example.invalid/")
+    except Failed:
+        return None
+    apps -= LINK_CATCHALL
+    return apps.pop() if len(apps) == 1 else None
+
+
 def adb_launch_url(device, url, package=None):
     """Opens a link or a deep link (e.g. a YouTube video, a Jellyfin item) in the app that handles it."""
+    package = package or app_for_link(device, url)
     command = "am start -a android.intent.action.VIEW -d " + shlex.quote(url)
     if package:
         command += " -p " + shlex.quote(package)
